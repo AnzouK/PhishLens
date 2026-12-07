@@ -1,7 +1,7 @@
 # PhishLens backend runtime dependencies. Python 3.10 or later, tested on
 # 3.11, 3.12 and 3.13.
 
-fastapi>=0.165.0,<1.0
+fastapi>=0.165.1,<1.0
 uvicorn[standard]>=0.54.0,<1.0
 pydantic>=2.14.4,<3.0
 
