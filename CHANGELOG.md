@@ -43,7 +43,26 @@ backend share one version number.
   FastAPI and every backend module. An image that builds but cannot
   import them is no longer pushed.
 
+- Six detection rules are in the code behind settings, all off: a brand
+  name in the sender's domain (`IMPERSONATION_DOMAIN_RULE`, with
+  `IMPERSONATION_DOMAIN_ALLOW`), short brands in any case at the start
+  of the display name (`IMPERSONATION_SHORT_BRANDS`), country codes per
+  brand (`BRAND_CCTLD_STRICT`), URL shorteners (`URL_SHORTENER_SIGNAL`),
+  public file hosts in Gmail's inbox (`INBOX_CLOUD_LINK_RULE`) and a
+  second reading of long texts (`TEXT_HEAD_TAIL`). None changes a
+  verdict until it is switched on, which waits for a benchmark on real
+  mail. `/health` lists the ones that are on.
+- `scripts/benchmark.py` warns when the server left links out of Safe
+  Browsing during the run because of the budget per client; such a
+  server should run with `GSB_CLIENT_HOURLY=0`.
+
 ### Changed
+- An HTML email sent whole (`.eml`, Gmail's original) is parsed once
+  for its text and its links instead of twice. The result is the same;
+  a newsletter with 300 links is read in about 32 ms instead of 51.
+- The reputation cache file gives its freed space back to the disk
+  after the hourly purge. An existing file under 64 MB is rebuilt once
+  at start for that; a larger one is left as it is.
 - `/health` answers `"status": "starting"` until the text model is
   loaded, then `"ok"`. The HTTP code stays 200. At startup the model now
   scores one test sentence before it is put in service: weights that
@@ -84,6 +103,21 @@ backend share one version number.
   files with `scripts/convert_agents_to_skops.py`.
 
 ### Fixed
+- Outlook: a received email that starts with "[Draft]" (or the same
+  word in six other languages) was taken for a draft and skipped, and
+  the message before it in the conversation was scanned in its place.
+  The label is now looked for around a message, never in it.
+- PDF: the links of the pages after the first 20,000 characters of text
+  were not read, and many addresses written in the text could push a
+  button's real target out of the list of links checked. Links are now
+  read on every page up to the page limit, and what can be clicked
+  comes first.
+- When a client has spent its hourly Safe Browsing budget, the banner
+  and the popup no longer show "links checked, none flagged" for links
+  that Safe Browsing did not see. The answer says how many were left
+  out (`url_reputation.gsb_budget_skipped`).
+- A subject padded with thousands of spaces before "Fwd:" (Outlook
+  sends it untrimmed) no longer hides that the email is a forward.
 - The extension's background worker answered a message whose type was
   the name of a built-in such as `constructor`. Only its own message
   types are answered now. Such a message could only come from the
