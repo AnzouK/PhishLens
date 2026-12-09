@@ -65,7 +65,9 @@ def _objstm_pdf(link: str) -> bytes:
     out = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n"
     offsets = {}
     offsets[4] = len(out)
-    out += b"4 0 obj\n<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream\nendobj\n"
+    out += (
+        b"4 0 obj\n<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream\nendobj\n"
+    )
     offsets[7] = len(out)
     out += (
         b"7 0 obj\n<< /Type /ObjStm /N %d /First %d /Filter /FlateDecode /Length %d >>\nstream\n"
@@ -243,7 +245,9 @@ def test_links_are_read_on_pages_after_the_text_budget(monkeypatch):
 
 def test_links_stop_at_the_page_limit_and_at_the_url_cap(monkeypatch):
     full = "x" * aa.MAX_EXTRACTED_TEXT
-    pages = [_FakePage(full, [])] + [_FakePage("", [f"https://p{i}.example.test/"]) for i in range(aa.PDF_PAGE_LIMIT + 5)]
+    pages = [_FakePage(full, [])] + [
+        _FakePage("", [f"https://p{i}.example.test/"]) for i in range(aa.PDF_PAGE_LIMIT + 5)
+    ]
     monkeypatch.setattr(aa.pdfplumber, "open", lambda *_a, **_k: _FakePdf(pages))
     links = aa._pdf_text_layer(b"%PDF-")[3]
     assert len(links) == aa.PDF_PAGE_LIMIT - 1
