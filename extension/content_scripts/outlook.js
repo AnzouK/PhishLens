@@ -50,12 +50,22 @@ PL.olInject = function olInject() {
 // accepts, cut at `limit` characters. The "[Draft]" label is looked for
 // around a message, never in a message: an email is free to start with
 // that word, and it must still be scanned.
+// The limit counts what a reader sees: runs of white space count for one
+// space, invisible characters for nothing, and style sheets, scripts,
+// templates and elements marked hidden are not read. Otherwise 300
+// blanks before the label would push it past the limit.
+const UNSEEN_TAGS = new Set(["STYLE", "SCRIPT", "TEMPLATE"]);
+const UNSEEN_CHARS_RE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g;
 function textOutside(root, skip, limit = 300) {
     let out = "";
     const walk = (node) => {
         if (out.length >= limit) return;
-        if (node.nodeType === 3) { out += node.data; return; }
-        if (node.nodeType !== 1 || skip(node)) return;
+        if (node.nodeType === 3) {
+            const piece = node.data.replace(UNSEEN_CHARS_RE, "").replace(/\s+/g, " ");
+            out += !out || out.endsWith(" ") ? piece.replace(/^ /, "") : piece;
+            return;
+        }
+        if (node.nodeType !== 1 || UNSEEN_TAGS.has(node.tagName) || node.getAttribute("hidden") !== null || skip(node)) return;
         for (const child of node.childNodes) {
             walk(child);
             if (out.length >= limit) return;
@@ -67,14 +77,22 @@ function textOutside(root, skip, limit = 300) {
 PL.olTextOutside = textOutside;
 
 function isDraft(body) {
-    const isBody = (node) => node.matches(SEL.body);
+    // The subject of the conversation is not read either: the sender
+    // wrote it, and "[Draft] Budget" would make a received message a draft.
+    const notAround = (node) => node.matches(SEL.body) || node.matches(SEL.subject);
     let el = body;
     for (let i = 0; i < 8 && el && el !== document.body; i++) {
         el = el.parentElement;
         if (!el) break;
+        // An element that holds another message is no longer this
+        // message's card: a draft elsewhere in the conversation says
+        // nothing about this one. A message without a From line used to
+        // climb that far.
+        if (el.querySelectorAll(SEL.body).length > 1) return false;
         if (el.querySelector('[contenteditable="true"]')) return true;
-        if (DRAFT_RE.test(textOutside(el, isBody))) return true;
+        if (DRAFT_RE.test(textOutside(el, notAround))) return true;
         if (el.querySelector(SEL.from)) return false;   // reached the message card
+        if (el.matches(SEL.pane)) return false;         // nothing of the message is above
     }
     return false;
 }

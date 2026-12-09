@@ -16,8 +16,9 @@ const REPLY = { ok: true, data: {
 } };
 
 // A reading pane with one card per message. `messages` are
-// { from, fromLabel, text, draft: "editor" | "label", inside } objects.
-function page(messages, { account } = {}) {
+// { from, fromLabel, text, draft: "editor" | "label", inside, before }
+// objects; `before` builds the nodes put in front of the draft label.
+function page(messages, { account, subject = "Budget review" } = {}) {
     const sent = [];
     const { ctx, PL } = load(entryFor("outlook.office.com"), {
         sendMessage: async (msg) => { sent.push(msg); return msg.type === "phishlens.analyse" ? REPLY : { ok: true, data: null }; },
@@ -32,9 +33,10 @@ function page(messages, { account } = {}) {
         return n;
     };
     const pane = el("div", { "data-app-section": "MailReadCompose" },
-        el("div", {}, el("div", { role: "heading", id: "CONV_1_SUBJECT", title: "Budget review" }, "Budget review")));
+        el("div", {}, el("div", { role: "heading", id: "CONV_1_SUBJECT", title: subject }, subject)));
     messages.forEach((m, i) => {
         const card = el("div");
+        if (m.before) card.append(...m.before(el));
         if (m.draft === "label") card.append(el("span", {}, m.label || "[Draft]"));
         if (m.from !== undefined || m.fromLabel) {
             const line = el("div", { id: `MSG_${i}_FROM` }, m.from || "");
@@ -148,6 +150,72 @@ test("the text around a message is read without entering a message", () => {
     assert.equal(PL.olTextOutside(pane, isBody), "Budget review[Draft]Ana Silva<ana@corp.example>");
     assert.equal(PL.olTextOutside(pane, isBody, 6), "Budget");
     assert.ok(PL.olTextOutside(pane, () => false).includes(TEXT));
+});
+
+test("blank or unseen text before the label does not hide a draft", async () => {
+    const before = (el) => [
+        el("span", {}, " \n\t\u00a0".repeat(100)),
+        el("span", {}, "\u200b\u00ad\u2060".repeat(150)),
+        el("style", {}, ".card { color: red; } ".repeat(30)),
+        el("script", {}, "var x = 1; ".repeat(40)),
+        el("template", {}, "x".repeat(400)),
+        el("div", { hidden: "" }, "y".repeat(400)),
+    ];
+    const { scan } = page([
+        { from: "Ana Silva<ana@corp.example>" },
+        { draft: "label", before, text: "My unfinished answer, which must stay on this computer." },
+    ]);
+    const payload = await scan();
+    assert.equal(payload.raw_text, TEXT);
+    assert.equal(payload.client_context.thread_messages, 1);
+});
+
+test("white space counts once and unseen elements not at all", () => {
+    const { PL, pane } = page([{
+        draft: "label", from: "Ana  Silva",
+        before: (el) => [el("span", {}, "  a \n\n b\u200b"), el("style", {}, "p{}"), el("span", {}, "  c ")],
+    }]);
+    const card = pane.children[1];
+    assert.equal(PL.olTextOutside(card, (n) => n.matches('[id^="UniqueMessageBody"]')), "a b c [Draft]Ana Silva");
+});
+
+test("the label is looked for in the first 300 characters seen, no further", async () => {
+    const isBody = (n) => n.matches('[id^="UniqueMessageBody"]');
+    const filler = (n) => (el) => [el("span", {}, "x".repeat(n))];
+    // 293 characters and the 7 of "[Draft]" make 300: still read whole.
+    let p = page([{ draft: "label", before: filler(293) }]);
+    assert.equal(p.PL.olTextOutside(p.pane.children[1], isBody).length, 300);
+    assert.ok(p.PL.olTextOutside(p.pane.children[1], isBody).endsWith("[Draft]"));
+    assert.equal(await p.scan(), undefined);          // a draft: nothing is sent
+    // One more and the label is cut: the message is scanned.
+    p = page([{ draft: "label", before: filler(294) }]);
+    assert.equal(p.PL.olTextOutside(p.pane.children[1], isBody).length, 300);
+    assert.ok(p.PL.olTextOutside(p.pane.children[1], isBody).endsWith("[Draft"));
+    assert.equal((await p.scan()).raw_text, TEXT);
+});
+
+test("a subject that starts with the label does not make a received message a draft", async () => {
+    // No From line: the search climbs to the pane, which holds the subject.
+    for (const messages of [[{}], [{ from: "Ana Silva<ana@corp.example>" }]]) {
+        const { scan } = page(messages, { subject: "[Draft] Budget Q4" });
+        const payload = await scan();
+        assert.equal(payload.raw_text, TEXT);
+        assert.equal(payload.client_context.subject, "[Draft] Budget Q4");
+        assert.equal(payload.client_context.thread_messages, 1);
+    }
+});
+
+test("a draft elsewhere in the conversation does not hide a message with no From line", async () => {
+    const received = "The received message, which has no From line in this view.";
+    for (const draft of ["label", "editor"]) {
+        const { scan } = page([
+            { draft, text: "My unfinished answer, which must stay on this computer." },
+            { text: received },
+        ]);
+        const payload = await scan();
+        assert.equal(payload.raw_text, received);
+        assert.equal(payload.client_context.thread_messages, 1);
+    }
 });
 
 test("the word Draft far into a received message is only text", async () => {
