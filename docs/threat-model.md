@@ -128,10 +128,12 @@ push to the model repository. The optional `MODEL_CACHE_DIR` and
 exactly like the local model folder: whoever can write there chooses the
 model the server runs, and no checksum is compared with Hugging Face. Mount
 them read-only, and give write access only to the person who fills them.
-The copy takes regular files only (a symbolic link makes the server
-ignore the cache), the folder name comes from the settings and is
-refused if it is not a single folder name, and the agents copied from
-there still go through the skops allowlist (T1). T6 also has a rate
+The copy takes regular files only: a symbolic link, in place of the
+model folder or inside it, a special file or an empty file makes the
+server ignore the cache, and a file is opened without following links.
+Sizes are checked, not content. The folder name comes from the settings
+and is refused if it is not a single folder name, and the agents copied
+from there still go through the skops allowlist (T1). T6 also has a rate
 limit per IP, size and storage caps and strict validation.
 
 T7. The model reads 256 tokens, so invisible text placed before the

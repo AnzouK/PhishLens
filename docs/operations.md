@@ -191,19 +191,36 @@ reaches Hugging Face (`snapshot_download(repo_id=..., revision=...,
 local_dir=...)`), and copy the files there. The `.cache` subfolder is not
 needed.
 
+The order matters, because a server that starts while you fill the
+folder reads what is there at that moment. Copy the weights, the
+tokenizer files and `phishlens_text_agent.json` first, and
+`config.json` and `tokenizer_config.json` last: without these two the
+folder counts as incomplete and is left alone. Or copy everything under
+another name and rename the folder once it is complete. Either way, do
+not fill a folder while instances that use it may start.
+
 At startup, when `MODEL_DIR` has no copy of the configured revision, the
 server copies the folder from `MODEL_CACHE_DIR` to `MODEL_DIR`, file by
-file, checks every size, and loads the model from `MODEL_DIR`. The log
-says `Text model copied from the cache ...`. The agents are copied the
-same way into `agents/<owner>--<name>@<revision>/`. On the next start
-with the same local disk, the local copy is used and the cache is not
-read.
+file, and loads the model from `MODEL_DIR`. The log says
+`Text model copied from the cache ...`. The agents are copied the same
+way into `agents/<owner>--<name>@<revision>/`. On the next start with
+the same local disk, the local copy is used and the cache is not read.
+
+What is checked before and during the copy: the folder is a real folder
+and not a symbolic link; `config.json`, `tokenizer_config.json` and the
+weights (a `*.safetensors` or `*.bin` file, or every file listed in
+`model.safetensors.index.json`) are there and not empty; every entry is
+a regular file; each copied file has the size it had when it was listed
+and did not change while it was read. Sizes are compared, not
+checksums: a file damaged without a change of size is copied. If the
+model or an agent then fails to load, the server removes that local
+copy, logs a warning and downloads it from Hugging Face, once.
 
 The cache never stops a start. If the folder is missing, holds another
-revision, lacks the configuration, the tokenizer or the weights, holds a
-symbolic link, or the copy fails, the server logs a warning
-(`Model cache ... not used ...`) and downloads from Hugging Face as
-before. After changing `HF_MODEL_REVISION` or `HF_AGENTS_REVISION`, put
+revision, lacks the configuration, the tokenizer or the weights, holds
+an empty file, a symbolic link or a special file, or the copy fails, the
+server logs a warning (`Model cache ... not used ...`) and downloads
+from Hugging Face as before. After changing `HF_MODEL_REVISION` or `HF_AGENTS_REVISION`, put
 the new revision in the cache first, or that start downloads it.
 
 Do not point `MODEL_DIR` itself at a network mount: this is not

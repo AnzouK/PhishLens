@@ -14,12 +14,19 @@ backend share one version number.
   When the local model folder has no copy of the configured revision,
   the server copies it from there at startup, file by file with every
   size checked, then loads it from the local disk as usual. If the cache
-  is missing, incomplete, holds a symbolic link or the copy fails, a
-  warning is logged and the model is downloaded from Hugging Face as
-  before: the cache never stops a start. Both settings are empty by
-  default, so nothing changes for existing servers. `MODEL_DIR` itself
-  must stay on a local disk, because the weights are read during
-  inference (see docs/operations.md, "Start without Hugging Face").
+  is missing, incomplete, holds a symbolic link or an empty file, or the
+  copy fails, a warning is logged and the model is downloaded from
+  Hugging Face as before: the cache never stops a start. The same
+  happens, once, when a copy taken from the cache does not load. Both
+  settings are empty by default. `MODEL_DIR` itself must stay on a local
+  disk, because the weights are read during inference (see
+  docs/operations.md, "Start without Hugging Face").
+
+### Fixed
+- A local model folder that holds `config.json` and
+  `tokenizer_config.json` but no weights (a download stopped half way)
+  is no longer taken for a complete model: the download is resumed at
+  the next start instead of failing at load.
 
 ## [2.3.0] - 2026-11-26
 
