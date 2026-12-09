@@ -15,7 +15,7 @@ from pathlib import Path
 
 # The extension uses the same version (extension/manifest.json) and CI
 # checks that they match.
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 
 # Text model
 # MODEL_DIR holds the text model checkpoint. When it is empty, the model
@@ -26,6 +26,14 @@ HF_MODEL_REPO = os.environ.get("HF_MODEL_REPO", "AnzouKiona/phishlens-distilbert
 # the latest commit, which means anyone who can push to that repository
 # can change the model the server runs.
 HF_MODEL_REVISION = os.environ.get("HF_MODEL_REVISION") or None
+# Optional folder that already holds the text model, in the subfolder
+# MODEL_DIR would use (<owner>--<name>@<first 12 characters of the
+# revision>), for example a read-only network mount. When MODEL_DIR has
+# no copy, the model is copied from there to MODEL_DIR instead of being
+# downloaded; if that fails, it is downloaded as usual (model_cache.py).
+# MODEL_DIR itself must stay on a local disk. Empty or blank means unset.
+_cache_dir = os.environ.get("MODEL_CACHE_DIR", "").strip()
+MODEL_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
 # float32 by default because it is faster than float16 on most CPUs.
 MODEL_DTYPE = os.environ.get("MODEL_DTYPE", "float32")
 MAX_LEN = 256  # tokens, same as in training
@@ -38,6 +46,11 @@ LIME_MAX_CHARS = 800  # LIME explains the start of the body
 # URL and metadata agents (trained Random Forests, optional)
 HF_AGENTS_REPO = os.environ.get("HF_AGENTS_REPO", "AnzouKiona/phishlens-agents")
 HF_AGENTS_REVISION = os.environ.get("HF_AGENTS_REVISION") or None  # see HF_MODEL_REVISION
+# Same as MODEL_CACHE_DIR for url_agent.skops and metadata_agent.skops:
+# AGENTS_CACHE_DIR/<owner>--<name>@<revision>/ is copied to the local
+# agents folder.
+_cache_dir = os.environ.get("AGENTS_CACHE_DIR", "").strip()
+AGENTS_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
 # skops files are loaded with a type allowlist. Pickle (joblib) runs code
 # when loaded, so it is refused unless AGENTS_ALLOW_PICKLE=1 (only for an
 # old local copy of the agents that was never converted).

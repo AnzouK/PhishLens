@@ -39,6 +39,91 @@ def test_local_skops_files_are_loaded(tmp_path, monkeypatch, no_hub):
     assert sa.url_model_ready() and sa.metadata_model_ready()
 
 
+def test_agents_load_from_the_cache_without_the_hub(tmp_path, monkeypatch, no_hub):
+    folder = tmp_path / "cache" / "owner--agents@0123456789ab"
+    folder.mkdir(parents=True)
+    _write_agent(folder / "url_agent.skops")
+    _write_agent(folder / "metadata_agent.skops")
+    monkeypatch.setattr(sa, "_hf_fetch", lambda filename: pytest.fail("Hugging Face asked"))
+    monkeypatch.setattr(sa, "AGENTS_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(sa, "AGENTS_DIR", tmp_path / "agents")
+    monkeypatch.setattr(sa, "HF_AGENTS_REPO", "owner/agents")
+    monkeypatch.setattr(sa, "HF_AGENTS_REVISION", "0123456789abcdef0123456789abcdef01234567")
+    monkeypatch.delenv("URL_AGENT_PATH", raising=False)
+    monkeypatch.delenv("METADATA_AGENT_PATH", raising=False)
+    monkeypatch.setattr(sa, "_FROM_CACHE", set())
+    sa.load()
+    assert sa.url_model_ready() and sa.metadata_model_ready() and not sa._FROM_CACHE
+    local = tmp_path / "agents" / "owner--agents@0123456789ab"
+    assert sorted(p.name for p in local.iterdir()) == ["metadata_agent.skops", "url_agent.skops"]
+
+
+@pytest.fixture
+def damaged_cache(tmp_path, monkeypatch, no_hub):
+    """An agents cache whose url_agent.skops has the size of a real one
+    but not its content."""
+    folder = tmp_path / "cache" / "owner--agents@0123456789ab"
+    folder.mkdir(parents=True)
+    _write_agent(tmp_path / "good.skops")
+    (folder / "url_agent.skops").write_bytes(b"x" * (tmp_path / "good.skops").stat().st_size)
+    monkeypatch.setattr(sa, "AGENTS_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(sa, "AGENTS_DIR", tmp_path / "agents")
+    monkeypatch.setattr(sa, "HF_AGENTS_REPO", "owner/agents")
+    monkeypatch.setattr(sa, "HF_AGENTS_REVISION", "0123456789abcdef0123456789abcdef01234567")
+    monkeypatch.setattr(sa, "_FROM_CACHE", set())
+    monkeypatch.delenv("URL_AGENT_PATH", raising=False)
+    return tmp_path
+
+
+def test_damaged_agent_from_the_cache_is_replaced_by_the_hub(damaged_cache, monkeypatch, caplog):
+    from rf_agent import RandomForestAgent
+
+    asked = []
+    good = damaged_cache / "good.skops"
+    monkeypatch.setattr(sa, "_hf_fetch", lambda filename: asked.append(filename) or good)
+    with caplog.at_level("WARNING", logger="phishlens.structured_agents"):
+        agent = sa._init_agent("url_agent", "URL_AGENT_PATH", RandomForestAgent)
+    assert agent is not None and asked == ["url_agent.skops"]
+    assert "does not load" in caplog.text and not sa._FROM_CACHE
+    local = damaged_cache / "agents" / "owner--agents@0123456789ab" / "url_agent.skops"
+    assert not local.exists()
+
+
+def test_damaged_agent_everywhere_leaves_the_rules(damaged_cache, monkeypatch, caplog):
+    from rf_agent import RandomForestAgent
+
+    # Hugging Face has nothing: the rules, as before
+    assert sa._init_agent("url_agent", "URL_AGENT_PATH", RandomForestAgent) is None
+    # Hugging Face gives a damaged file too: one retry, then the rules
+    asked = []
+    bad = damaged_cache / "bad.skops"
+    bad.write_bytes(b"x" * 100)
+    monkeypatch.setattr(sa, "_hf_fetch", lambda filename: asked.append(filename) or bad)
+    with caplog.at_level("WARNING", logger="phishlens.structured_agents"):
+        assert sa._init_agent("url_agent", "URL_AGENT_PATH", RandomForestAgent) is None
+    assert asked == ["url_agent.skops"] and "using the rules instead" in caplog.text
+    assert bad.exists()
+
+
+@pytest.mark.parametrize("given_by", ["URL_AGENT_PATH", "local copy"])
+def test_damaged_agent_not_copied_by_this_start_is_kept(damaged_cache, monkeypatch, given_by):
+    from rf_agent import RandomForestAgent
+
+    # a file named by URL_AGENT_PATH, or a local copy left by an earlier
+    # start: it does not load, the rules are used, and it is neither
+    # removed nor replaced from Hugging Face
+    if given_by == "URL_AGENT_PATH":
+        bad = damaged_cache / "mine.skops"
+        monkeypatch.setenv("URL_AGENT_PATH", str(bad))
+    else:
+        bad = damaged_cache / "agents" / "owner--agents@0123456789ab" / "url_agent.skops"
+        bad.parent.mkdir(parents=True)
+    bad.write_bytes(b"x" * 100)
+    monkeypatch.setattr(sa, "_hf_fetch", lambda filename: pytest.fail("Hugging Face asked"))
+    assert sa._init_agent("url_agent", "URL_AGENT_PATH", RandomForestAgent) is None
+    assert bad.read_bytes() == b"x" * 100 and not sa._FROM_CACHE
+
+
 def test_nothing_published_leaves_the_rules(monkeypatch, no_hub):
     monkeypatch.delenv("URL_AGENT_PATH", raising=False)
     monkeypatch.delenv("METADATA_AGENT_PATH", raising=False)

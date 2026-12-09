@@ -7,6 +7,29 @@ backend share one version number.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-09
+
+### Added
+- Start without Hugging Face: two optional settings, `MODEL_CACHE_DIR`
+  and `AGENTS_CACHE_DIR`, name folders (a read-only network mount, a
+  second volume) that already hold the text model and the agent files.
+  When the local model folder has no copy of the configured revision,
+  the server copies it from there at startup, file by file with every
+  size checked, then loads it from the local disk as usual. If the cache
+  is missing, incomplete, holds a symbolic link or an empty file, or the
+  copy fails, a warning is logged and the model is downloaded from
+  Hugging Face as before: the cache never stops a start. The same
+  happens, once, when a copy taken from the cache does not load. Both
+  settings are empty by default. `MODEL_DIR` itself must stay on a local
+  disk, because the weights are read during inference (see
+  docs/operations.md, "Start without Hugging Face").
+
+### Fixed
+- A local model folder that holds `config.json` and
+  `tokenizer_config.json` but no weights (a download stopped half way)
+  is no longer taken for a complete model: the download is resumed at
+  the next start instead of failing at load.
+
 ## [2.3.0] - 2026-11-26
 
 ### Added
@@ -1197,7 +1220,8 @@ No change to detection behaviour or to the extension's features.
 backend URL selector, Hugging Face Hub model fallback, and hosting on
 Hugging Face Spaces then Render before the Oracle Cloud move.
 
-[Unreleased]: https://github.com/AnzouK/PhishLens/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/AnzouK/PhishLens/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/AnzouK/PhishLens/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/AnzouK/PhishLens/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/AnzouK/PhishLens/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/AnzouK/PhishLens/compare/v2.0.12...v2.1.0

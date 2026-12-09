@@ -25,11 +25,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import shutil
+import stat
+import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+import model_cache
 from language import FUNCTION_WORDS
 from settings import (
     CLASS_NAMES,
@@ -39,6 +44,7 @@ from settings import (
     LIME_MAX_CHARS,
     LIME_NUM_SAMPLES,
     MAX_LEN,
+    MODEL_CACHE_DIR,
     MODEL_DIR,
     MODEL_DTYPE,
 )
@@ -51,6 +57,10 @@ META_FILE = "phishlens_text_agent.json"
 logger = logging.getLogger("phishlens.text_model")
 
 STATE: dict[str, Any] = {}
+# Model folders copied from the cache by this process and not loaded
+# yet: if one does not load, load() removes it and downloads the model
+# instead.
+_FROM_CACHE: set[Path] = set()
 
 
 def _pick_device() -> str:
@@ -64,13 +74,94 @@ def _pick_device() -> str:
     return "cpu"
 
 
-def _complete(path: Path) -> bool:
-    must_have = {"config.json", "tokenizer_config.json"}
-    return path.is_dir() and must_have.issubset({p.name for p in path.iterdir()})
+def _regular(path: Path, follow: bool = True) -> bool:
+    """A regular file that is not empty. A symbolic link to one counts,
+    unless `follow` is False."""
+    try:
+        info = os.stat(path) if follow else os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
+def _has_weights(path: Path, follow: bool = True) -> bool:
+    """True when the folder holds weights: a non-empty *.safetensors or
+    *.bin file, or, for weights split in several files, every file named
+    in model.safetensors.index.json. `follow`: see _regular."""
+    index = path / "model.safetensors.index.json"
+    try:
+        if os.path.lexists(index):
+            if not _regular(index, follow):
+                return False
+            shards = set(json.loads(index.read_text())["weight_map"].values())
+            return bool(shards) and all(
+                isinstance(s, str)
+                and model_cache.single_component(s)
+                and _regular(path / s, follow)
+                for s in shards
+            )
+        return any(
+            n.endswith((".safetensors", ".bin")) and _regular(path / n, follow)
+            for n in os.listdir(path)
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _complete(path: Path, follow: bool = True) -> bool:
+    """Configuration, tokenizer and weights are all there. Without the
+    weights, a download or a copy that stopped half way would be taken
+    for a model and fail at load on every start.
+
+    The local model folder may be made of symbolic links to real files
+    (a huggingface_hub snapshot folder, mounted as MODEL_DIR): they are
+    followed. For a cache source `follow` is False, because copy_tree
+    refuses every link."""
+    return (
+        path.is_dir()
+        and _regular(path / "config.json", follow)
+        and _regular(path / "tokenizer_config.json", follow)
+        and _has_weights(path, follow)
+    )
+
+
+def _copy_from_cache(cache_dir: Path, name: str, target: Path) -> bool:
+    """Copy the model folder cache_dir/name to target (model_cache.py).
+    False, with a warning, when the cache has no complete copy or the
+    copy fails: the caller then downloads the model, unless another
+    process has put it in place meanwhile."""
+    try:
+        if not model_cache.single_component(name):
+            raise OSError(f"{name!r} is not a folder name")
+        src = cache_dir / name
+        # lstat first: _complete would follow a symbolic link.
+        if not stat.S_ISDIR(os.lstat(src).st_mode):
+            raise OSError(f"{src} is not a folder")
+        if not _complete(src, follow=False):
+            raise OSError("no complete copy there (configuration, tokenizer and weights)")
+        start = time.monotonic()
+        files, size = model_cache.copy_tree(src, target)
+    except Exception as e:
+        logger.warning("Model cache %s not used for %s (%s).", cache_dir, name, e)
+        return _complete(target)
+    _FROM_CACHE.add(target)
+    logger.info(
+        "Text model copied from the cache %s into %s (%d files, %d bytes, %.1f s).",
+        src,
+        target,
+        files,
+        size,
+        time.monotonic() - start,
+    )
+    return _complete(target)
 
 
 def ensure_model_available(
-    model_dir: Path = MODEL_DIR, repo: str = HF_MODEL_REPO, revision: str | None = HF_MODEL_REVISION
+    model_dir: Path = MODEL_DIR,
+    repo: str = HF_MODEL_REPO,
+    revision: str | None = HF_MODEL_REVISION,
+    *,
+    cache_dir: Path | None = MODEL_CACHE_DIR,
 ) -> Path:
     """Directory of the text model to load.
 
@@ -80,14 +171,29 @@ def ensure_model_available(
     (<owner>--<name>@<sha>). A checkpoint placed directly in model_dir
     (the layout of earlier versions, and of a local Docker setup) is used
     for the original v1 repository only.
+
+    When that subfolder is missing and cache_dir (MODEL_CACHE_DIR) holds
+    it, it is copied from there; otherwise, or if the copy fails, it is
+    downloaded from Hugging Face.
     """
-    target = model_dir / (repo.replace("/", "--") + (f"@{revision[:12]}" if revision else ""))
+    name = model_cache.folder_name(repo, revision)
+    # Checked before any path is built from the name. Such a name (a
+    # revision like "refs/pr/1") still works locally and with Hugging
+    # Face, as it always did; only the cache is left out.
+    if cache_dir is not None and not model_cache.single_component(name):
+        logger.warning(
+            "Model cache %s not used for %s (%r is not a folder name).", cache_dir, repo, name
+        )
+        cache_dir = None
+    target = model_dir / name
     if not revision:
         logger.warning("HF_MODEL_REVISION is not set: the latest commit of %s is used.", repo)
     if _complete(target):
         return target
     if repo == LEGACY_REPO and _complete(model_dir):
         return model_dir
+    if cache_dir is not None and _copy_from_cache(cache_dir, name, target):
+        return target
     logger.info("No local copy of %s: downloading it into %s.", repo, target)
     try:
         from huggingface_hub import snapshot_download
@@ -171,19 +277,43 @@ def _load_tokenizer(model_dir: Path):
         return tok
 
 
+def _load_from(model_dir: Path, device: str, dtype):
+    from transformers import AutoModelForSequenceClassification
+
+    tok = _load_tokenizer(model_dir)
+    model = AutoModelForSequenceClassification.from_pretrained(str(model_dir), torch_dtype=dtype)
+    model.to(device).eval()
+    return tok, model, read_meta(model_dir)
+
+
 def load() -> None:
     """Load the tokenizer, the model and the LIME explainer into STATE."""
     import torch
     from lime.lime_text import LimeTextExplainer
-    from transformers import AutoModelForSequenceClassification
 
     model_dir = ensure_model_available()
     device = _pick_device()
     dtype = torch.float16 if MODEL_DTYPE == "float16" else torch.float32
-    tok = _load_tokenizer(model_dir)
-    model = AutoModelForSequenceClassification.from_pretrained(str(model_dir), torch_dtype=dtype)
-    model.to(device).eval()
-    meta = read_meta(model_dir)
+    try:
+        tok, model, meta = _load_from(model_dir, device, dtype)
+    except Exception as e:
+        if model_dir not in _FROM_CACHE:
+            raise
+        # The sizes matched but the content does not load (a damaged file
+        # in the cache): the cache must not stop a start, so the copy is
+        # removed and the model downloaded, once.
+        logger.warning(
+            "The text model copied from the cache does not load (%s): removing %s "
+            "and downloading it from Hugging Face instead.",
+            e,
+            model_dir,
+        )
+        _FROM_CACHE.discard(model_dir)
+        shutil.rmtree(model_dir, ignore_errors=True)
+        model_dir = ensure_model_available(cache_dir=None)
+        tok, model, meta = _load_from(model_dir, device, dtype)
+    else:
+        _FROM_CACHE.discard(model_dir)
     STATE.update(
         tokenizer=tok,
         model=model,

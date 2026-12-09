@@ -82,7 +82,7 @@ calls cost almost nothing.
 
 ```bash
 # 1. publish the image: push a version tag, or run "Backend image" by hand
-git tag v2.3.0 && git push origin v2.3.0
+git tag v2.4.0 && git push origin v2.4.0
 # 2. deploy it as a new revision
 gcloud run deploy phishlens-backend --region europe-west1 \
   --image ghcr.io/anzouk/phishlens-backend:latest
@@ -165,6 +165,79 @@ A self-hosted server uses the English model by default
 than the multilingual one, which is private because part of its
 training mail is. The extension warns about it.
 
+## Start without Hugging Face
+
+By default a server with an empty model folder downloads the text model
+and the agents from Hugging Face when it starts. If Hugging Face is slow
+or down at that moment, the start takes long or fails. Two optional
+settings let the server take the files from a folder you fill yourself,
+for example a read-only network mount or a second volume:
+
+```bash
+MODEL_CACHE_DIR=/model-cache/text
+AGENTS_CACHE_DIR=/model-cache/agents
+```
+
+The folders use the names the server uses locally, one per repository
+and revision (the first 12 characters of the commit sha):
+
+```text
+/model-cache/text/<owner>--<name>@<revision>/config.json, tokenizer_config.json, model.safetensors, ...
+/model-cache/agents/<owner>--<name>@<revision>/url_agent.skops, metadata_agent.skops
+```
+
+To fill them, download the pinned revisions once on a machine that
+reaches Hugging Face (`snapshot_download(repo_id=..., revision=...,
+local_dir=...)`), and copy the files there. The `.cache` subfolder is not
+needed.
+
+The order matters, because a server that starts while you fill the
+folder reads what is there at that moment. Copy the weights, the
+tokenizer files and `phishlens_text_agent.json` first, and
+`config.json` and `tokenizer_config.json` last: without these two the
+folder counts as incomplete and is left alone. Or copy everything under
+another name and rename the folder once it is complete. Either way, do
+not fill a folder while instances that use it may start.
+
+At startup, when `MODEL_DIR` has no copy of the configured revision, the
+server copies the folder from `MODEL_CACHE_DIR` to `MODEL_DIR`, file by
+file, and loads the model from `MODEL_DIR`. The log says
+`Text model copied from the cache ...`. The agents are copied the same
+way into `agents/<owner>--<name>@<revision>/`. On the next start with
+the same local disk, the local copy is used and the cache is not read.
+
+What is checked before and during the copy: the folder is a real folder
+and not a symbolic link; `config.json`, `tokenizer_config.json` and the
+weights (a `*.safetensors` or `*.bin` file, or every file listed in
+`model.safetensors.index.json`) are there and not empty; every entry is
+a regular file; each copied file has the size it had when it was listed
+and did not change while it was read. Sizes are compared, not
+checksums: a file damaged without a change of size is copied. If the
+model or an agent then fails to load, the server removes that local
+copy, logs a warning and downloads it from Hugging Face, once. With
+several processes that share one model folder, this removal can take the
+folder away from a process that is opening it: start them one at a time,
+or give each process its own folder.
+
+These checks are for the cache folders only. A model folder you place in
+`MODEL_DIR` yourself may hold symbolic links to real files, as a
+`huggingface_hub` snapshot folder does.
+
+The cache never stops a start. If the folder is missing, holds another
+revision, lacks the configuration, the tokenizer or the weights, holds
+an empty file, a symbolic link or a special file, or the copy fails, the
+server logs a warning (`Model cache ... not used ...`) and downloads
+from Hugging Face as before. After changing `HF_MODEL_REVISION` or `HF_AGENTS_REVISION`, put
+the new revision in the cache first, or that start downloads it.
+
+Do not point `MODEL_DIR` itself at a network mount: this is not
+supported. The weights are read from the files during inference, not
+only at startup, so every analysis would wait for the network;
+`/health` would answer while `/analyse` hangs. `MODEL_DIR` must be a local disk, with room for
+the model (about 600 MB for the multilingual one). On a host whose disk
+is kept in memory, such as Cloud Run, the copy counts against the
+instance's memory, exactly like the download it replaces.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -176,6 +249,7 @@ training mail is. The extension warns about it.
 | `REPUTATION_CACHE_DB` | `~/.cache/phishlens/reputation.db` | URL verdicts, kept 24 h; put it in the data volume |
 | `CRYPTO_LINK_RULE` | `1` | Flag a DKIM-signed or DMARC-verified sender (`crypto_verified` and `dmarc_verified` paths) whose links all lead elsewhere and whose wording looks like phishing |
 | `METADATA_MODEL_ENABLED` | `0` | The trained header model; off because it flags most modern legitimate headers |
+| `MODEL_CACHE_DIR` / `AGENTS_CACHE_DIR` | empty | Folders to copy the text model and the agents from at startup instead of downloading them; see [Start without Hugging Face](#start-without-hugging-face) |
 | `AGENTS_ALLOW_PICKLE` | `0` | `1` also loads pickle (joblib) agents, which run code when loaded; only for an old local copy never converted to skops |
 | `RATE_LIMIT_ANALYSE` | `30/minute` | Per IP; also `RATE_LIMIT_ATTACHMENT`, `RATE_LIMIT_EXPLAIN`, `RATE_LIMIT_FEEDBACK` |
 | `RATE_LIMIT_DEFAULT` | `60/minute` | Per IP, for the routes without a limit of their own (`/`, `/reputation/stats`); `/health` is never limited |
