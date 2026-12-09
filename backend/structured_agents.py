@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import model_cache
+from auth_headers import org_domain
 from email_parsing import urls_in_text
 from known_domains import SUSPICIOUS_TLDS
 from link_alignment import authority_of, browser_url, ip_host, on_cloud_file_host, well_known_link
@@ -287,7 +288,10 @@ def metadata_agent(headers: dict[str, str], raw_email: bytes | None = None) -> f
     score = 0.0
     sender = sender_domain(headers.get("from", "")) or ""
     reply_to = sender_domain(headers.get("reply-to", "")) or ""
-    if reply_to and reply_to != sender:
+    # Replies sent to another organisation. Compared by organisational
+    # domain: support.example.com answering for example.com is the same
+    # sender, not a redirection.
+    if reply_to and org_domain(reply_to) != org_domain(sender):
         score += 0.45
     # No DKIM / SPF / Authentication-Results
     auth = headers.get("authentication-results", "")

@@ -160,6 +160,38 @@ class TestHeuristicAgents:
         )
         assert score == pytest.approx(0.45)
 
+    @pytest.mark.parametrize(
+        "sender, reply_to",
+        [
+            ("news@example.com", "support@help.example.com"),
+            ("billing@mail.shop.co.uk", "care@shop.co.uk"),
+            ("a@Example.com", "b@example.COM"),
+        ],
+    )
+    def test_metadata_reply_to_in_the_same_organisation(self, monkeypatch, sender, reply_to):
+        monkeypatch.setattr(sa, "_METADATA_AGENT", None)
+        score = sa.metadata_agent(
+            {"from": sender, "reply-to": reply_to, "authentication-results": "spf=pass"}
+        )
+        assert score == pytest.approx(0.0)
+
+    @pytest.mark.parametrize(
+        "sender, reply_to",
+        [
+            # two customers of one registry or one shared host are two organisations
+            ("billing@shop.co.uk", "care@other.co.uk"),
+            ("a@alice.github.io", "b@mallory.github.io"),
+            ("service@paypal.com", "service@paypal.com.evil.example"),
+            ("", "b@y.com"),
+        ],
+    )
+    def test_metadata_reply_to_in_another_organisation(self, monkeypatch, sender, reply_to):
+        monkeypatch.setattr(sa, "_METADATA_AGENT", None)
+        score = sa.metadata_agent(
+            {"from": sender, "reply-to": reply_to, "authentication-results": "spf=pass"}
+        )
+        assert score == pytest.approx(0.45)
+
     def test_metadata_huge_from_header_is_fast(self, monkeypatch):
         # Regression for CodeQL py/polynomial-redos: a crafted From: must
         # not hang the heuristic.
