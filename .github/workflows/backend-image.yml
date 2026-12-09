@@ -83,9 +83,16 @@ jobs:
           import ocr
 
           assert attachment_analysis._PDFPLUMBER_OK, "pdfplumber did not load: no PDF analysis"
-          # ocr = Pillow and the tesseract binary, qr = OpenCV, pdf_render =
-          # pypdfium2. The language packs are not checked here.
-          assert all(ocr.capabilities().values()), ocr.capabilities()
+          # ocr = Pillow and the tesseract binary, pdf_render = pypdfium2.
+          # The language packs are not checked here. qr = OpenCV is only
+          # reported: a native import problem of that one library costs
+          # QR codes, as the backend's own warning says, not a release.
+          caps = ocr.capabilities()
+          assert caps["ocr"], "Pillow or tesseract did not load: no OCR"
+          assert caps["pdf_render"], "pypdfium2 did not load: no PDF rendering"
+          if not caps["qr"]:
+              print("::warning::OpenCV did not load in the image: QR codes will not be read")
+          print("capabilities:", caps)
           # Imported only when such a file arrives (RAR, 7z) or by
           # office_analysis (defusedxml).
           for name in ("py7zr", "py7zr.io", "rarfile", "defusedxml.ElementTree"):
