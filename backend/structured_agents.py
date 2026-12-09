@@ -33,8 +33,9 @@ AGENTS_DIR = Path("./agents")
 _URL_AGENT = None
 _METADATA_AGENT = None
 _FEATURE_EXTRACT = None
-# Agent files copied from the cache by this process: if one does not
-# load, _init_agent removes it and asks Hugging Face instead.
+# Agent files copied from the cache by this process and not loaded yet:
+# if one does not load, _init_agent removes it and asks Hugging Face
+# instead.
 _FROM_CACHE: set[Path] = set()
 
 
@@ -148,6 +149,8 @@ def _init_agent(stem: str, env_var: str, factory):
             if not path:
                 return None
             agent = _load_agent(factory(), path)
+        else:
+            _FROM_CACHE.discard(path)
         logger.info("Loaded trained %s from %s", stem, path)
         return agent
     except Exception as e:

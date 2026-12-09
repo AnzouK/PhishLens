@@ -333,6 +333,36 @@ def test_weights_in_several_files_must_all_be_there(tmp_path, hub, caplog):
         assert not text_model._has_weights(cache / NAME)
 
 
+def test_empty_or_linked_index_in_the_cache_is_not_complete(tmp_path):
+    folder = _fill(tmp_path / "cache" / NAME)
+    names = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
+    _shards(folder, names)
+    for n in names:
+        (folder / n).write_bytes(b"a" * 10)
+    index = folder / "model.safetensors.index.json"
+    assert text_model._complete(folder, follow=False)
+    real = tmp_path / "index.json"
+    real.write_text(index.read_text())
+    # empty: the other weights in the folder do not make up for it
+    index.write_text("")
+    assert not text_model._has_weights(folder, follow=False)
+    assert not text_model._has_weights(folder)
+    # a link to a good index: fine in a local model folder, not in a cache
+    index.unlink()
+    index.symlink_to(real)
+    assert not text_model._has_weights(folder, follow=False)
+    assert not text_model._complete(folder, follow=False)
+    assert text_model._has_weights(folder)
+    # a file listed in the index that is a link: the same
+    index.unlink()
+    index.write_text(real.read_text())
+    (tmp_path / "shard").write_bytes(b"b" * 10)
+    (folder / names[1]).unlink()
+    (folder / names[1]).symlink_to(tmp_path / "shard")
+    assert not text_model._has_weights(folder, follow=False)
+    assert text_model._has_weights(folder)
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
 def test_named_pipe_in_the_cache_is_refused_without_waiting(tmp_path, hub, caplog):
     cache, local = tmp_path / "cache", tmp_path / "local"

@@ -51,8 +51,9 @@ def test_agents_load_from_the_cache_without_the_hub(tmp_path, monkeypatch, no_hu
     monkeypatch.setattr(sa, "HF_AGENTS_REVISION", "0123456789abcdef0123456789abcdef01234567")
     monkeypatch.delenv("URL_AGENT_PATH", raising=False)
     monkeypatch.delenv("METADATA_AGENT_PATH", raising=False)
+    monkeypatch.setattr(sa, "_FROM_CACHE", set())
     sa.load()
-    assert sa.url_model_ready() and sa.metadata_model_ready()
+    assert sa.url_model_ready() and sa.metadata_model_ready() and not sa._FROM_CACHE
     local = tmp_path / "agents" / "owner--agents@0123456789ab"
     assert sorted(p.name for p in local.iterdir()) == ["metadata_agent.skops", "url_agent.skops"]
 
@@ -102,6 +103,25 @@ def test_damaged_agent_everywhere_leaves_the_rules(damaged_cache, monkeypatch, c
         assert sa._init_agent("url_agent", "URL_AGENT_PATH", RandomForestAgent) is None
     assert asked == ["url_agent.skops"] and "using the rules instead" in caplog.text
     assert bad.exists()
+
+
+@pytest.mark.parametrize("given_by", ["URL_AGENT_PATH", "local copy"])
+def test_damaged_agent_not_copied_by_this_start_is_kept(damaged_cache, monkeypatch, given_by):
+    from rf_agent import RandomForestAgent
+
+    # a file named by URL_AGENT_PATH, or a local copy left by an earlier
+    # start: it does not load, the rules are used, and it is neither
+    # removed nor replaced from Hugging Face
+    if given_by == "URL_AGENT_PATH":
+        bad = damaged_cache / "mine.skops"
+        monkeypatch.setenv("URL_AGENT_PATH", str(bad))
+    else:
+        bad = damaged_cache / "agents" / "owner--agents@0123456789ab" / "url_agent.skops"
+        bad.parent.mkdir(parents=True)
+    bad.write_bytes(b"x" * 100)
+    monkeypatch.setattr(sa, "_hf_fetch", lambda filename: pytest.fail("Hugging Face asked"))
+    assert sa._init_agent("url_agent", "URL_AGENT_PATH", RandomForestAgent) is None
+    assert bad.read_bytes() == b"x" * 100 and not sa._FROM_CACHE
 
 
 def test_nothing_published_leaves_the_rules(monkeypatch, no_hub):

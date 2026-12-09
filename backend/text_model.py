@@ -57,8 +57,9 @@ META_FILE = "phishlens_text_agent.json"
 logger = logging.getLogger("phishlens.text_model")
 
 STATE: dict[str, Any] = {}
-# Model folders copied from the cache by this process: if one does not
-# load, load() removes it and downloads the model instead.
+# Model folders copied from the cache by this process and not loaded
+# yet: if one does not load, load() removes it and downloads the model
+# instead.
 _FROM_CACHE: set[Path] = set()
 
 
@@ -73,45 +74,54 @@ def _pick_device() -> str:
     return "cpu"
 
 
-def _regular(path: Path) -> bool:
-    """A regular file that is not empty (a symbolic link is not followed)."""
+def _regular(path: Path, follow: bool = True) -> bool:
+    """A regular file that is not empty. A symbolic link to one counts,
+    unless `follow` is False."""
     try:
-        info = os.lstat(path)
+        info = os.stat(path) if follow else os.lstat(path)
     except OSError:
         return False
     return stat.S_ISREG(info.st_mode) and info.st_size > 0
 
 
-def _has_weights(path: Path) -> bool:
+def _has_weights(path: Path, follow: bool = True) -> bool:
     """True when the folder holds weights: a non-empty *.safetensors or
     *.bin file, or, for weights split in several files, every file named
-    in model.safetensors.index.json."""
+    in model.safetensors.index.json. `follow`: see _regular."""
     index = path / "model.safetensors.index.json"
     try:
         if os.path.lexists(index):
-            if not _regular(index):
+            if not _regular(index, follow):
                 return False
             shards = set(json.loads(index.read_text())["weight_map"].values())
             return bool(shards) and all(
-                isinstance(s, str) and model_cache.single_component(s) and _regular(path / s)
+                isinstance(s, str)
+                and model_cache.single_component(s)
+                and _regular(path / s, follow)
                 for s in shards
             )
         return any(
-            n.endswith((".safetensors", ".bin")) and _regular(path / n) for n in os.listdir(path)
+            n.endswith((".safetensors", ".bin")) and _regular(path / n, follow)
+            for n in os.listdir(path)
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
-def _complete(path: Path) -> bool:
+def _complete(path: Path, follow: bool = True) -> bool:
     """Configuration, tokenizer and weights are all there. Without the
     weights, a download or a copy that stopped half way would be taken
-    for a model and fail at load on every start."""
+    for a model and fail at load on every start.
+
+    The local model folder may be made of symbolic links to real files
+    (a huggingface_hub snapshot folder, mounted as MODEL_DIR): they are
+    followed. For a cache source `follow` is False, because copy_tree
+    refuses every link."""
     return (
         path.is_dir()
-        and _regular(path / "config.json")
-        and _regular(path / "tokenizer_config.json")
-        and _has_weights(path)
+        and _regular(path / "config.json", follow)
+        and _regular(path / "tokenizer_config.json", follow)
+        and _has_weights(path, follow)
     )
 
 
@@ -127,7 +137,7 @@ def _copy_from_cache(cache_dir: Path, name: str, target: Path) -> bool:
         # lstat first: _complete would follow a symbolic link.
         if not stat.S_ISDIR(os.lstat(src).st_mode):
             raise OSError(f"{src} is not a folder")
-        if not _complete(src):
+        if not _complete(src, follow=False):
             raise OSError("no complete copy there (configuration, tokenizer and weights)")
         start = time.monotonic()
         files, size = model_cache.copy_tree(src, target)
@@ -302,6 +312,8 @@ def load() -> None:
         shutil.rmtree(model_dir, ignore_errors=True)
         model_dir = ensure_model_available(cache_dir=None)
         tok, model, meta = _load_from(model_dir, device, dtype)
+    else:
+        _FROM_CACHE.discard(model_dir)
     STATE.update(
         tokenizer=tok,
         model=model,

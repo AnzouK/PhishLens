@@ -213,6 +213,8 @@ def test_good_copy_from_the_cache_loads_without_the_hub(cache_start):
     _checkpoint(cache_start.cache / cache_start.name, b"good")
     text_model.load()
     assert cache_start.calls == [] and text_model.STATE["device"] == "cpu"
+    # loaded: the folder is an ordinary local model from now on
+    assert not text_model._FROM_CACHE
 
 
 def test_second_load_failure_after_the_download_goes_up(cache_start):
@@ -232,6 +234,51 @@ def test_load_failure_of_a_local_model_goes_up_and_keeps_the_files(cache_start):
     with pytest.raises(ValueError, match="header too large"):
         text_model.load()
     assert hub.calls == [] and (hub.local / hub.name / "model.safetensors").read_bytes() == b"bad!"
+
+
+def _snapshot(tmp_path, folder):
+    """A folder laid out like a huggingface_hub snapshot: every file is a
+    symbolic link to a real file kept elsewhere."""
+    _checkpoint(tmp_path / "blobs", b"good")
+    folder.mkdir(parents=True)
+    for blob in (tmp_path / "blobs").iterdir():
+        (folder / blob.name).symlink_to(blob)
+
+
+def test_local_model_made_of_links_loads_without_the_hub(cache_start, tmp_path):
+    # the layout a self-hosted server mounts as MODEL_DIR, possibly read-only
+    hub = cache_start
+    _snapshot(tmp_path, hub.local / hub.name)
+    assert text_model._complete(hub.local / hub.name)
+    text_model.load()
+    assert hub.calls == [] and text_model.STATE["device"] == "cpu"
+    assert (hub.local / hub.name / "model.safetensors").is_symlink()
+
+
+def test_cache_made_of_links_is_refused(cache_start, tmp_path, caplog):
+    hub = cache_start
+    _snapshot(tmp_path, hub.cache / hub.name)
+    assert not text_model._complete(hub.cache / hub.name, follow=False)
+    with caplog.at_level(logging.WARNING, logger="phishlens.text_model"):
+        text_model.load()
+    target = hub.local / hub.name
+    assert hub.calls == [str(target)] and "no complete copy" in caplog.text
+    assert not (target / "model.safetensors").is_symlink()
+
+
+def test_damaged_meta_file_from_the_cache_is_replaced_by_a_download(cache_start, caplog):
+    # tokenizer and weights load; phishlens_text_agent.json has the right
+    # size but is not JSON any more
+    hub = cache_start
+    _checkpoint(hub.cache / hub.name, b"good")
+    meta = '{"temperature": 0.5}'
+    (hub.cache / hub.name / text_model.META_FILE).write_text("#" * len(meta))
+    with caplog.at_level(logging.WARNING, logger="phishlens.text_model"):
+        text_model.load()
+    target = hub.local / hub.name
+    assert hub.calls == [str(target)] and "does not load" in caplog.text
+    assert not (target / text_model.META_FILE).exists()
+    assert text_model.STATE["meta"]["temperature"] == 1.0 and not text_model._FROM_CACHE
 
 
 def test_missing_checkpoint_without_hub_library_is_a_clear_error(tmp_path, monkeypatch):
