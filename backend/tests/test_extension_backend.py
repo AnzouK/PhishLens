@@ -1162,3 +1162,143 @@ class TestAgentProvenance:
             },
         ).json()
         assert r["language"]["code"] == "fr" and r["language"]["confidence"] > 0.5
+
+
+# The hints of client_context and parent_email are typed and bounded.
+TEXT = "Hello team, the meeting moves to Thursday at ten. See you there."
+
+# What each client sends today (extension/content_scripts/*.js; the
+# website and the popup send no client_context).
+GMAIL_CONTEXT = {
+    "origin": "gmail",
+    "subject": "Meeting moved",
+    "headers_source": "gmail_show_original",
+    "gmail_signed_by": "example.com",
+    "gmail_mailed_by": None,
+    "gmail_via": None,
+    "gmail_in_inbox": True,
+    "link_urls": ["https://example.com/agenda"],
+    "hidden_link_urls": [],
+    "thread_messages": 3,
+}
+AUTO_SCAN_CONTEXT = {
+    "origin": "gmail",
+    "subject": "Meeting moved",
+    "headers_source": "gmail_show_original",
+    "gmail_in_inbox": False,
+    "auto_scan": True,
+}
+OUTLOOK_CONTEXT = {
+    "origin": "outlook",
+    "subject": "Meeting moved",
+    "outlook_internal": True,
+    "org_domain": "example.com",
+    "link_urls": [],
+    "hidden_link_urls": ["https://example.com/pixel"],
+    "thread_messages": 1,
+}
+GMAIL_PARENT = {"sender_email": "a@example.com", "subject": "Invoice", "gmail_delivered": True}
+
+
+class TestTypedHints:
+    @pytest.mark.parametrize(
+        "ctx",
+        [GMAIL_CONTEXT, AUTO_SCAN_CONTEXT, OUTLOOK_CONTEXT, {"headers_source": "attachment"}, {}],
+    )
+    def test_todays_client_context_is_accepted(self, client, ctx):
+        payload = {
+            "raw_text": TEXT,
+            "sender_email": "a@example.com",
+            "sender_name": "A",
+            "client_context": ctx,
+        }
+        assert client.post("/analyse", json=payload).status_code == 200
+        # every key sent is a known one: nothing is silently dropped
+        assert set(eb._sent(eb.AnalyseRequest(**payload).client_context)) == set(ctx)
+
+    @pytest.mark.parametrize("parent", [GMAIL_PARENT, {"sender_email": None, "subject": None}, {}])
+    def test_todays_parent_email_is_accepted(self, client, parent):
+        r = client.post(
+            "/analyse_attachment",
+            json={
+                "content_b64": b64(b"<html><body>hello</body></html>"),
+                "filename": "a.html",
+                "mime_type": None,
+                "parent_email": parent,
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["parent_email"] == (parent or None)
+        assert set(eb._sent(eb.ParentEmail(**parent))) == set(parent)
+
+    def test_unknown_hints_are_ignored(self, client):
+        ctx = {**GMAIL_CONTEXT, "a_future_hint": {"nested": [1, 2, 3]}}
+        assert (
+            client.post("/analyse", json={"raw_text": TEXT, "client_context": ctx}).status_code
+            == 200
+        )
+        assert "a_future_hint" not in eb._sent(eb.ClientContext(**ctx))
+
+    @pytest.mark.parametrize(
+        "ctx",
+        [
+            {"origin": "g" * 33},
+            {"headers_source": "x" * 65},
+            {"gmail_signed_by": "a" * 256},
+            {"org_domain": "a" * 256},
+            {"gmail_in_inbox": "true"},
+            {"outlook_internal": 1},
+            {"link_urls": "https://example.com/"},
+            {"link_urls": [1, 2]},
+            {"thread_messages": -1},
+            {"subject": ["not", "text"]},
+            "not an object",
+        ],
+    )
+    def test_oversized_or_mistyped_context_is_refused(self, client, ctx):
+        r = client.post("/analyse", json={"raw_text": TEXT, "client_context": ctx})
+        assert r.status_code == 422
+
+    @pytest.mark.parametrize(
+        "parent",
+        [{"gmail_delivered": "yes"}, {"trusted_sender": 1}, {"subject": {"a": 1}}, ["list"]],
+    )
+    def test_mistyped_parent_email_is_refused(self, client, parent):
+        r = client.post(
+            "/analyse_attachment",
+            json={"content_b64": b64(b"<html>hello</html>"), "parent_email": parent},
+        )
+        assert r.status_code == 422
+
+    def test_what_the_email_controls_is_cut_not_refused(self, client):
+        # a 422 here would let a long subject or thousands of links make
+        # the scan fail instead of being judged
+        ctx = {
+            "origin": "gmail",
+            "subject": "s" * 50_000,
+            "link_urls": [f"https://h{i}.example/" + "p" * 30_000 for i in range(3)]
+            + [f"https://h{i}.example/" for i in range(3, 5000)],
+        }
+        assert (
+            client.post("/analyse", json={"raw_text": TEXT, "client_context": ctx}).status_code
+            == 200
+        )
+        kept = eb.ClientContext(**ctx)
+        assert len(kept.subject) == 2000 and len(kept.link_urls) == 2000
+        assert len(kept.link_urls[0]) == 20_000
+
+    def test_parent_fields_are_cut(self):
+        kept = eb.ParentEmail(sender_email="a" * 5000, subject="s" * 5000)
+        assert len(kept.sender_email) == 512 and len(kept.subject) == 2000
+
+    def test_only_sent_hints_reach_the_scoring(self):
+        req = eb.AnalyseRequest(
+            raw_text=TEXT, client_context={"origin": "gmail", "gmail_via": None}
+        )
+        assert eb._sent(req.client_context) == {"origin": "gmail", "gmail_via": None}
+        assert eb._sent(None) == {}
+
+    def test_auto_scan_still_shares_the_cache_entry(self):
+        a = eb.AnalyseRequest(raw_text=TEXT, client_context={"origin": "gmail"})
+        b = eb.AnalyseRequest(raw_text=TEXT, client_context={"origin": "gmail", "auto_scan": True})
+        assert eb.make_key("analyse", a.model_dump()) == eb.make_key("analyse", b.model_dump())

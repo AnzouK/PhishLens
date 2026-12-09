@@ -40,12 +40,12 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 import feedback
@@ -291,19 +291,84 @@ def _verdict_label(p: float) -> str:
 
 
 # Requests
+def _first(n: int):
+    """Keep the first n characters or items instead of refusing the request.
+
+    For the fields an email's author controls (subject, link targets): a
+    limit that answered 422 would let a very long subject, or thousands
+    of links, make the scan fail instead of being judged.
+    """
+    return BeforeValidator(lambda v: v[:n] if isinstance(v, (str, list)) else v)
+
+
+# client_links() reads at most 20,000 characters of a link and stops at
+# MAX_LINK_URLS valid ones; 2,000 leaves room for the duplicates and the
+# non-web addresses it skips on the way.
+_LinkList = Annotated[list[Annotated[str, _first(20_000)]] | None, _first(2000)]
+# _model_text keeps 300 characters of the subject.
+_Subject = Annotated[str | None, _first(2000)]
+
+
+class ClientContext(BaseModel):
+    """Hints from the mail page. They can only change the caller's own result.
+
+    Gmail sends origin, subject, gmail_signed_by, gmail_mailed_by,
+    gmail_via, gmail_in_inbox, headers_source ("gmail_show_original", or
+    "attachment" for an attached .eml), link_urls, hidden_link_urls,
+    thread_messages and, from the automatic scan, auto_scan. Outlook sends
+    origin, subject, outlook_internal, org_domain, the two link lists and
+    thread_messages.
+
+    Unknown keys are ignored, so an extension can send a new hint before
+    the server knows it. The flags must be real booleans: "true" or 1 is
+    refused rather than read as a yes.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    origin: str | None = Field(None, max_length=32)
+    subject: _Subject = None
+    headers_source: str | None = Field(None, max_length=64)
+    # Host names, 253 characters at most.
+    gmail_signed_by: str | None = Field(None, max_length=255)
+    gmail_mailed_by: str | None = Field(None, max_length=255)
+    gmail_via: str | None = Field(None, max_length=255)
+    gmail_in_inbox: StrictBool | None = None
+    auto_scan: StrictBool | None = None
+    outlook_internal: StrictBool | None = None
+    org_domain: str | None = Field(None, max_length=255)
+    link_urls: _LinkList = None
+    hidden_link_urls: _LinkList = None
+    thread_messages: int | None = Field(None, ge=0, le=1_000_000)
+
+
+class ParentEmail(BaseModel):
+    """What the client says about the email an attachment came from.
+
+    The extension sends sender_email, subject and gmail_delivered; the
+    other flags come from an earlier result of /analyse.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    sender_email: Annotated[str | None, _first(512)] = None
+    subject: _Subject = None
+    gmail_delivered: StrictBool | None = None
+    crypto_verified: StrictBool | None = None
+    gmail_inbox_soft_verified: StrictBool | None = None
+    trusted_sender: StrictBool | None = None
+
+
+def _sent(model: BaseModel | None) -> dict[str, Any]:
+    """The hints the client sent, as a plain dict (empty when none)."""
+    return model.model_dump(exclude_unset=True) if model else {}
+
+
 class AnalyseRequest(BaseModel):
     """An email to analyse, as a base64 .eml, as page text, or both.
 
     sender_email and sender_name describe the sender when only text is
-    sent. client_context holds hints from the mail page and is loosely
-    typed so new hints don't need an API change.
-
-    Gmail sends origin, gmail_signed_by, gmail_mailed_by, gmail_via,
-    gmail_in_inbox, headers_source ("gmail_show_original", or "attachment"
-    for an attached .eml), link_urls, hidden_link_urls and subject.
-    Outlook sends origin, outlook_internal and org_domain.
-
-    The hints can only change the caller's own result.
+    sent. client_context holds hints from the mail page (ClientContext).
     """
 
     raw_email_b64: str | None = Field(None, max_length=MAX_EMAIL_B64_CHARS)
@@ -312,7 +377,7 @@ class AnalyseRequest(BaseModel):
     # Older extensions send the display name uncut. A long one must not fail
     # the scan, and _from_value keeps 200 characters anyway.
     sender_name: str | None = Field(None, max_length=2000)
-    client_context: dict[str, Any] | None = None
+    client_context: ClientContext | None = None
 
 
 def _from_value(email: str, name: str | None, original: str = "") -> str:
@@ -341,7 +406,7 @@ class AttachmentRequest(BaseModel):
     content_b64: str = Field(max_length=MAX_ATTACHMENT_B64_CHARS)
     filename: str | None = Field(None, max_length=1024)
     mime_type: str | None = Field(None, max_length=255)
-    parent_email: dict[str, Any] | None = None
+    parent_email: ParentEmail | None = None
 
 
 def _client_link_groups(ctx: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -362,7 +427,7 @@ def _resolve_email(req: AnalyseRequest) -> tuple[str, list[str], dict[str, str],
     page text over the plain-text part, which spells out every URL and
     pushes the text model toward phishing.
     """
-    ctx = req.client_context or {}
+    ctx = _sent(req.client_context)
     if req.raw_text and not req.raw_email_b64:
         full = req.raw_text.strip()
         if looks_like_source(full):
@@ -605,7 +670,7 @@ def explain(request: Request, req: AnalyseRequest):
     body, _, headers, _ = _resolve_email(req)
     if not body:
         raise HTTPException(400, "Could not extract any text from this email.")
-    text = _model_text(body, headers, req.client_context or {})
+    text = _model_text(body, headers, _sent(req.client_context))
     cache_key = make_key("explain", {"body": text[:800], "n": text_model.LIME_NUM_SAMPLES})
     cached = _RESULT_CACHE.get(cache_key)
     if cached is not None:
@@ -877,7 +942,7 @@ async def analyse(request: Request, req: AnalyseRequest):
         body = (headers.get("subject") or "").strip() or "(no text)"
     if not body:
         raise HTTPException(400, "Could not extract any text from this email.")
-    ctx = req.client_context or {}
+    ctx = _sent(req.client_context)
 
     s = await _score(body, urls, headers, raw_bytes, ctx)
     who = _sender(body, headers, ctx, s.auth_signal.get("auth", {}))
@@ -1061,7 +1126,7 @@ async def analyse_attachment(request: Request, req: AttachmentRequest):
     # parent_email is an unverifiable client hint. A false claim only
     # softens the caller's own result, and Safe Browsing hits and dropper
     # techniques override it. Never use it for anything shared.
-    parent = req.parent_email or {}
+    parent = _sent(req.parent_email)
     parent_trusted = bool(
         parent.get("crypto_verified")
         or parent.get("gmail_inbox_soft_verified")
@@ -1125,7 +1190,7 @@ async def analyse_attachment(request: Request, req: AttachmentRequest):
             "suspicious_files": suspicious_files,
             "organizer": extracted.get("organizer"),
         },
-        "parent_email": req.parent_email or None,
+        "parent_email": _sent(req.parent_email) or None,
         "parent_trusted": parent_trusted,
         "url_reputation": rep.as_dict(),
         "agents": {
