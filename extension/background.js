@@ -179,7 +179,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         return false;
     }
-    const handler = HANDLERS[msg?.type];
+    // Own names only: "constructor" or "toString" would find a function
+    // on Object.prototype.
+    const handler = Object.hasOwn(HANDLERS, msg?.type) ? HANDLERS[msg.type] : null;
     if (!handler) return false;
     Promise.resolve()
         .then(() => handler(msg))
