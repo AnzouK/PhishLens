@@ -21,6 +21,9 @@ URL_SHORTENERS    hosts that only redirect (bit.ly...), read when
 BRAND_HOME_CCTLDS the country codes a local brand has its name under,
                   read when BRAND_CCTLD_STRICT is on.
 
+The tables under "Candidate rules" at the end are only read when the
+setting named next to each one is on (settings.py).
+
 Names are matched as whole words, lower case, accents removed. A brand's
 domains are matched on the first label of the organisational domain
 ("chronopost" for chronopost.fr or chronopost.com) under .com, .net,
@@ -275,4 +278,132 @@ BRAND_HOME_CCTLDS: dict[str, frozenset[str]] = {
         "kuda": "ng",
         "paystack": "ng",
     }.items()
+}
+
+
+# Candidate rules. Nothing below is read while its setting is off.
+
+# HIGH_ABUSE_TLD_RULE. Cheap top-level domains where much of the phishing
+# seen in 2026 is registered. Real shops and sites use them too, which is
+# why this is a separate table and not part of SUSPICIOUS_TLDS: on its own
+# such a domain is never a strong link sign.
+HIGH_ABUSE_TLDS = frozenset(
+    [
+        "site",
+        "top",
+        "xyz",
+        "icu",
+        "cfd",
+        "sbs",
+        "cyou",
+        "buzz",
+        "rest",
+        "shop",
+        "online",
+        "store",
+        "vip",
+        "live",
+        "pro",
+        "loan",
+    ]
+)
+
+# USER_CONTENT_LINK_RULE. Pages anyone can publish on a large site: the
+# forms, documents and sites of USER_CONTENT_HOSTS without the hosts that
+# only redirect (those are in every newsletter), and a few page builders.
+REDIRECT_HOSTS = frozenset(
+    [
+        "l.facebook.com",
+        "lm.facebook.com",
+        "l.instagram.com",
+        "l.messenger.com",
+        "safelinks.protection.outlook.com",
+        "t.co",
+        "lnkd.in",
+    ]
+)
+USER_PAGE_HOSTS = (USER_CONTENT_HOSTS - REDIRECT_HOSTS) | frozenset(
+    [
+        "canva.site",
+        "notion.site",
+        "jotform.com",
+        "typeform.com",
+        "weebly.com",
+        "wixsite.com",
+        "webflow.io",
+        "blogspot.com",
+        "telegra.ph",
+    ]
+)
+
+# FREE_REPLY_TO_RULE. Mailboxes anyone can open in a minute.
+FREE_MAIL_DOMAINS = frozenset(
+    [
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "outlook.fr",
+        "hotmail.com",
+        "hotmail.fr",
+        "hotmail.co.uk",
+        "live.com",
+        "live.fr",
+        "msn.com",
+        "yahoo.com",
+        "yahoo.fr",
+        "yahoo.co.uk",
+        "ymail.com",
+        "aol.com",
+        "proton.me",
+        "protonmail.com",
+        "pm.me",
+        "icloud.com",
+        "me.com",
+        "gmx.com",
+        "gmx.net",
+        "gmx.fr",
+        "mail.com",
+        "yandex.com",
+        "yandex.ru",
+        "mail.ru",
+        "zoho.com",
+        "zohomail.com",
+        "tutanota.com",
+        "tuta.io",
+        "laposte.net",
+        "orange.fr",
+        "free.fr",
+        "sfr.fr",
+        "wanadoo.fr",
+    ]
+)
+
+# EXTRA_BRANDS. More names for the impersonation check, kept apart from
+# BRANDS because BRANDS feeds a rule that is always on: a name added
+# there changes verdicts the day it is released. Same format as BRANDS.
+# Sending domains checked in December 2026 against the organisation's own
+# pages where one exists (SNCF Connect's fraud page, Revolut's security
+# blog, cic.fr, lcl.fr, sterling.ng) and against press and directories
+# otherwise. Left out: Wise and Fidelity (ordinary words, and Fidelity
+# Bank's sending domain could not be confirmed).
+EXTRA_BRANDS: dict[str, frozenset[str]] = {
+    name: frozenset(labels.split())
+    for name, labels in {
+        "urssaf": "urssaf acoss",
+        "doctolib": "doctolib",
+        "sncf": "sncf sncfconnect sncf-connect connect.sncf",
+        "cic": "cic",
+        "lcl": "lcl",
+        "revolut": "revolut",
+        "fcmb": "fcmb",
+        "wema bank": "wemabank",
+        "sterling bank": "sterling sterlingbank",
+    }.items()
+}
+# Labels a brand of BRANDS also sends from, read with EXTRA_BRANDS: the
+# United Kingdom subsidiaries that do not use the parent's label. Without
+# them "GTBank <x@gtbankuk.com>" is an impostor for the rule that is on.
+EXTRA_BRAND_DOMAINS: dict[str, frozenset[str]] = {
+    "gtbank": frozenset({"gtbankuk"}),
+    "zenith bank": frozenset({"zenith-bank"}),
 }

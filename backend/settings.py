@@ -268,6 +268,48 @@ INBOX_CLOUD_LINK_RULE = _on("INBOX_CLOUD_LINK_RULE")
 TEXT_HEAD_TAIL = _on("TEXT_HEAD_TAIL")
 TEXT_HEAD_TOKENS, TEXT_TAIL_TOKENS = 192, 64
 
+# Second set of candidates, from the external audit. What each one does,
+# its risk and what to measure are in the table of docs/operations.md
+# ("Detection candidates"); the lines here only say where the rule lives.
+# Default path: a confident link score with a link, or the sender, on a
+# top-level domain of known_domains.HIGH_ABUSE_TLDS (fusion.decide_email).
+HIGH_ABUSE_TLD_RULE = _on("HIGH_ABUSE_TLD_RULE")
+# A brand in a LINK's domain is a strong link sign (candidate_rules.brand_in_links).
+BRAND_IN_LINK_RULE = _on("BRAND_IN_LINK_RULE")
+# A link shown as one address that opens another (candidate_rules.deceptive_link_texts).
+DECEPTIVE_LINK_TEXT_RULE = _on("DECEPTIVE_LINK_TEXT_RULE")
+# QR codes in the inline images of a .eml (candidate_rules.inline_qr_urls).
+INLINE_QR_RULE = _on("INLINE_QR_RULE")
+# Default and Gmail inbox paths: a link to a page anyone can publish
+# (known_domains.USER_PAGE_HOSTS) under wording that scores
+# USER_CONTENT_TEXT_MIN or more.
+USER_CONTENT_LINK_RULE = _on("USER_CONTENT_LINK_RULE")
+USER_CONTENT_TEXT_MIN = 0.70
+# Attachment names that run or open a page (candidate_rules.risky_attachment_names).
+RISKY_ATTACHMENT_NAME_RULE = _on("RISKY_ATTACHMENT_NAME_RULE")
+# Unsubscribe and legal links no longer count as links to the sender
+# (link_alignment.link_profile).
+ALIGNED_IGNORES_FOOTER_LINKS = _on("ALIGNED_IGNORES_FOOTER_LINKS")
+# Replies sent to a free mailbox by a sender that is not on one, under
+# wording of CRYPTO_LINK_TEXT_MIN or more: FREE_REPLY_TO_WEIGHT is added
+# to the sender score (candidate_rules.free_reply_to).
+FREE_REPLY_TO_RULE = _on("FREE_REPLY_TO_RULE")
+FREE_REPLY_TO_WEIGHT = 0.45
+# known_domains.EXTRA_BRANDS and EXTRA_BRAND_DOMAINS join BRANDS.
+EXTRA_BRANDS = _on("EXTRA_BRANDS")
+
+
+def _tokens(name: str, most: int) -> int:
+    """A whole number of tokens from 0 to `most`; anything else is 0."""
+    value = os.environ.get(name, "0").strip()
+    return min(int(value), most) if value.isdigit() else 0
+
+
+# Tokens the text model reads instead of the number in its own metadata
+# file (256 for the published model), at most 512. 0 keeps the model's
+# own number. An alternative to TEXT_HEAD_TAIL, to measure against it.
+TEXT_MAX_LENGTH = _tokens("TEXT_MAX_LENGTH", 512)
+
 # A Safe Browsing match lifts the URL score to at least GSB_URL_FLOOR.
 # Other threat feeds blend in with REP_BLEND.
 GSB_URL_FLOOR = 0.95
