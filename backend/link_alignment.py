@@ -18,6 +18,7 @@ elsewhere. Stylesheets and web fonts are not counted as links.
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 import unicodedata
@@ -127,6 +128,10 @@ def authority_of(url: str) -> str:
     return re.split(r"[/\\?#]", url.split("://", 1)[-1], maxsplit=1)[0]
 
 
+# Kept for the last 2,048 URLs: one scan asks for the host of each of its
+# links many times over (ranking, alignment, link rules, reputation), and
+# the answer depends on the string alone.
+@functools.lru_cache(maxsize=2048)
 def link_host(url: str) -> str:
     """Return the host a browser would connect to.
 

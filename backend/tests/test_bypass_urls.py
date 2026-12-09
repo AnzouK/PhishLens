@@ -271,3 +271,37 @@ def test_written_urls_are_cut_at_2048_characters():
     long_url = "https://evil.tk/" + "a" * 100_000
     (u,) = ep.urls_in_text("see " + long_url)
     assert len(u) <= 2048 and u.startswith("https://evil.tk/aaa")
+
+
+def test_the_kept_hosts_are_the_ones_worked_out_each_time():
+    """link_host keeps its last answers: same answer as without, for
+    every odd form above, and never more than 2,048 kept."""
+    odd = [
+        "https://paypal.com:443@evil.example/",
+        "https://evil.tk?login",
+        "https://evil.tk./",
+        "HTTPS:\\\\evil.tk",
+        "https://%65vil.tk",
+        "https://evil\u3002tk",
+        "https://evil.tk\uff20paypal.com",
+        "https://\u2105@evil.tk#@paypal.com",
+        "http://[::1]:8080/x",
+        "http://3232235777/",
+        "evil.tk/path",
+        "mailto:someone@example.org",
+        "",
+    ]
+    la.link_host.cache_clear()
+    for _ in range(2):  # worked out, then kept
+        for url in odd:
+            assert la.link_host(url) == la.link_host.__wrapped__(url), url
+    assert la.link_host.cache_info().hits >= len(odd)
+    assert la.link_host.cache_info().maxsize == 2048
+    for i in range(3000):
+        la.link_host(f"https://h{i}.example.test/")
+    assert la.link_host.cache_info().currsize == 2048
+    # Not a string: refused as before, nothing kept.
+    with pytest.raises(TypeError):
+        la.link_host(None)
+    with pytest.raises(TypeError):
+        la.link_host(["https://a.example/"])
