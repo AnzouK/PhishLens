@@ -370,9 +370,39 @@ def _meta() -> dict[str, Any]:
     }
 
 
-def override_threshold() -> float:
+def language_values(lang: str | None) -> dict[str, float]:
+    """Temperature and override threshold of this language, from the
+    "per_language" block of the model's metadata.
+
+    Only with TEXT_LANG_CALIBRATION, and only the values that are there
+    and usable: no setting, no block, no entry for the language nor for
+    "other", or a value that is not a number in range, and the global
+    value is used (an empty dict means: nothing changes).
+    """
+    if not settings.TEXT_LANG_CALIBRATION:
+        return {}
+    per = _meta().get("per_language")
+    if not isinstance(per, dict):
+        return {}
+    entry = per.get(str(lang or "")[:2].lower()) or per.get("other")
+    if not isinstance(entry, dict):
+        return {}
+    values: dict[str, float] = {}
+    for key, low, high in (("temperature", 0.05, 100.0), ("override_threshold", 0.5, 1.0)):
+        value = entry.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high:
+            values[key] = float(value)
+    return values
+
+
+def override_threshold(lang: str | None = None) -> float:
     """Text score from which the text agent alone can force the phishing
-    verdict on the default path (calibrated models need a lower one)."""
+    verdict on the default path (calibrated models need a lower one).
+    `lang` is only given by a caller that found TEXT_LANG_CALIBRATION on."""
+    if lang is not None:
+        own = language_values(lang).get("override_threshold")
+        if own is not None:
+            return own
     return float(_meta()["override_threshold"])
 
 
@@ -428,6 +458,15 @@ def text_agent(body: str) -> float:
         # A third reading (and a fourth when the first two differ) for a
         # text longer than the window, still in the same model call.
         readings += [r for r in map(_head_and_tail, list(readings)) if r]
+    if settings.TEXT_LANG_CALIBRATION and isinstance(_meta().get("per_language"), dict):
+        # The language is only worked out for a model that has values
+        # per language, and the same text decides the threshold
+        # (extension_backend passes its language to override_threshold).
+        from language import detect_language
+
+        own = language_values(detect_language(shown)["code"]).get("temperature")
+        if own is not None:
+            return float(_score_readings(readings, own)[:, 1].max())
     return float(_score_readings(readings)[:, 1].max())
 
 
@@ -475,10 +514,12 @@ def _head_and_tail(text: str) -> str | None:
     return text[: spans[head - 1][1]] + "\n" + text[spans[-tail][0] :]
 
 
-def _score_readings(readings: list[str]) -> np.ndarray:
+def _score_readings(readings: list[str], temperature: float | None = None) -> np.ndarray:
     """N x 2 probabilities for texts whose invisible characters are
-    already handled (predict_proba_batch would strip them again)."""
-    return _proba(STATE["tokenizer"], STATE["model"], STATE["device"], _meta(), readings)
+    already handled (predict_proba_batch would strip them again).
+    `temperature` replaces the model's own (TEXT_LANG_CALIBRATION)."""
+    meta = _meta() if temperature is None else {**_meta(), "temperature": temperature}
+    return _proba(STATE["tokenizer"], STATE["model"], STATE["device"], meta, readings)
 
 
 def explain(body: str) -> list[dict[str, Any]]:

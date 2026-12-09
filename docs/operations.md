@@ -287,7 +287,7 @@ The rest is in `backend/settings.py`.
 
 ### Detection candidates
 
-Sixteen rules that would catch more phishing are in the code but switched
+Seventeen settings that would catch more phishing are in the code but switched
 off. Each one changes verdicts, so each stays off until a benchmark on
 real mail shows more phishing caught and no new false alarm
 ([evaluation](evaluation.md)). They are settings so that a measured rule
@@ -313,6 +313,7 @@ the server logs them at startup.
 | `FREE_REPLY_TO_RULE` | Replies sent to a free mailbox (`FREE_MAIL_DOMAINS`: Gmail, Outlook, Yahoo, Proton...) by a sender that is not on one, with a wording score of 0.5 or more, add 0.45 to the sender score. The answer gains `free_reply_to` | Small businesses and associations that write from their own domain and take replies on a free mailbox |
 | `EXTRA_BRANDS` | The impersonation check also knows the names of `EXTRA_BRANDS` (URSSAF, Doctolib, SNCF, CIC, LCL, Revolut, FCMB, Wema Bank, Sterling Bank), and GTBank and Zenith Bank also own their United Kingdom domains (`gtbankuk.com`, `zenith-bank.co.uk`), which the rule that is always on takes for impostors today | Senders that show one of these names without being the brand (a works council "CIC", a reseller); a sending domain of the brand missing from the table |
 | `TEXT_MAX_LENGTH` | A number of tokens (512 at most) the text model reads instead of the 256 of its metadata file; `0` keeps the model's own number. An alternative to `TEXT_HEAD_TAIL`, not a complement: measure one against the other, not both together. `/health` shows the number in use under `text_model.max_length` | The same long legitimate mail as `TEXT_HEAD_TAIL`, and the time per scan on long emails: one input twice as long costs more than twice the time on a CPU. The model was trained on 256 tokens, so scores past that point are outside what it was measured on |
+| `TEXT_LANG_CALIBRATION` | The temperature and the override threshold of the text model are read per language (`en`, `fr`, `other`) from the `per_language` block of the model's metadata file (`phishlens_text_agent.json`), when the model has one. Without the block, or for a value that cannot be used, the model's usual values apply. No published model has the block yet | Only with a model fine-tuned and calibrated per language: false alarms and phishing caught per language against the same model with the setting off. The "Why?" panel still uses the model's usual temperature |
 
 ## Observe
 

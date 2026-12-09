@@ -724,6 +724,7 @@ DETECTION_CANDIDATES = (
     "FREE_REPLY_TO_RULE",
     "EXTRA_BRANDS",
     "TEXT_MAX_LENGTH",
+    "TEXT_LANG_CALIBRATION",
 )
 
 
@@ -1243,7 +1244,13 @@ async def analyse(request: Request, req: AnalyseRequest):
         path=path,
         rep=s.rep,
         strong_link=structured_agents.strong_link_sign(urls) or found.strong_link,
-        text_override=text_model.override_threshold(),
+        # The language of the text the model read, for a model with a
+        # threshold per language; None (the usual threshold) otherwise.
+        text_override=text_model.override_threshold(
+            detect_language(_model_text(body, headers, ctx))["code"]
+            if settings.TEXT_LANG_CALIBRATION
+            else None
+        ),
         links_elsewhere=CRYPTO_LINK_RULE and links_elsewhere_only(links),
         cloud_file_link=links["cloud"] > 0,
         high_abuse_tld=found.high_abuse_tld,
@@ -1441,7 +1448,9 @@ async def _analyse_attachment(req: AttachmentRequest, client: str = "") -> dict[
         # Without the shortener sign: it is too light to let the link
         # score decide for a file.
         url_rule_score=structured_agents.url_heuristic(urls, shorteners=False),
-        text_override=text_model.override_threshold(),
+        text_override=text_model.override_threshold(
+            detect_language(text)["code"] if settings.TEXT_LANG_CALIBRATION else None
+        ),
     )
     _count_verdict(
         "/analyse_attachment",

@@ -61,7 +61,9 @@ backend share one version number.
   candidates") says what each one changes and what to measure before
   switching it on. With all of them off, the answers of the server are
   those of before, field for field. `TEXT_HEAD_TAIL` leaves four tokens
-  free between its two pieces instead of one.
+  free between its two pieces instead of one. `TEXT_LANG_CALIBRATION`,
+  off too, reads a temperature and a threshold per language from the
+  text model's metadata, for a future model that provides them.
 - The extension sends two optional hints those rules can read:
   the links shown as an address that is not their target
   (`link_texts`), and in Gmail the extension of each attachment's name

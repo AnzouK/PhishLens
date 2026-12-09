@@ -12,6 +12,7 @@ import base64
 import io
 from email.message import EmailMessage
 
+import numpy as np
 import pytest
 
 pytest.importorskip("fastapi")
@@ -136,6 +137,7 @@ def test_the_second_set_is_off_by_default():
         "FREE_REPLY_TO_RULE",
         "EXTRA_BRANDS",
         "TEXT_MAX_LENGTH",
+        "TEXT_LANG_CALIBRATION",
     )
     assert not any(getattr(settings, name) for name in SECOND_SET)
     assert not eb._candidate_rules_on()
@@ -968,3 +970,111 @@ def test_text_max_length_on_replaces_the_models_number(tmp_path, on):
     (tmp_path / tm.META_FILE).write_text('{"max_length": 128, "temperature": 1.3}')
     meta = tm.read_meta(tmp_path)
     assert meta["max_length"] == 512 and meta["temperature"] == 1.3
+
+
+# TEXT_LANG_CALIBRATION
+PER_LANGUAGE = {
+    "en": {"temperature": 1.2, "override_threshold": 0.9, "n": 900},
+    "fr": {"temperature": 2.0, "override_threshold": 0.95, "n": 400},
+    "other": {"temperature": 1.5, "override_threshold": 0.8, "n": 60},
+}
+FRENCH = "Bonjour, votre colis est en attente. Merci de confirmer votre adresse pour la livraison."
+ENGLISH = "Hello, your parcel is waiting. Please confirm your address so that we can deliver it."
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """A loaded model whose metadata can hold a per-language block, and
+    the temperature each scoring was asked with."""
+    meta = {"normalize": False, "max_length": 256, "temperature": 1.3, "override_threshold": 0.7}
+    monkeypatch.setattr(
+        tm, "STATE", {"tokenizer": None, "model": None, "device": "cpu", "meta": meta}
+    )
+    asked: list[float] = []
+
+    def proba(_tok, _model, _device, used, texts):
+        asked.append(used["temperature"])
+        return np.array([[0.4, 0.6]] * len(texts))
+
+    monkeypatch.setattr(tm, "_proba", proba)
+    return meta, asked
+
+
+def test_lang_calibration_off_the_block_is_not_read(model, monkeypatch):
+    meta, asked = model
+    meta["per_language"] = PER_LANGUAGE
+    import language
+
+    monkeypatch.setattr(language, "detect_language", lambda _t: pytest.fail("language looked up"))
+    assert tm.text_agent(FRENCH) == pytest.approx(0.6) and asked == [1.3]
+    assert tm.override_threshold() == 0.7 and tm.override_threshold("fr") == 0.7
+    assert tm.language_values("fr") == {}
+
+
+def test_lang_calibration_on_each_language_gets_its_values(model, on):
+    meta, asked = model
+    meta["per_language"] = PER_LANGUAGE
+    on("TEXT_LANG_CALIBRATION")
+    tm.text_agent(FRENCH)
+    tm.text_agent(ENGLISH)
+    tm.text_agent("Hallo, Ihr Paket wartet. Bitte bestätigen Sie Ihre Adresse für die Lieferung.")
+    assert asked == [2.0, 1.2, 1.5]
+    assert tm.override_threshold("fr") == 0.95 and tm.override_threshold("en") == 0.9
+    assert tm.override_threshold("de") == 0.8 and tm.override_threshold("und") == 0.8
+    # A caller that gives no language keeps the model's usual threshold.
+    assert tm.override_threshold() == 0.7
+
+
+def test_lang_calibration_on_a_model_without_the_block_is_unchanged(model, on, monkeypatch):
+    _meta, asked = model
+    on("TEXT_LANG_CALIBRATION")
+    import language
+
+    monkeypatch.setattr(language, "detect_language", lambda _t: pytest.fail("language looked up"))
+    tm.text_agent(FRENCH)
+    assert asked == [1.3] and tm.override_threshold("fr") == 0.7
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "yes",
+        [],
+        {"fr": "hot"},
+        {"fr": {"temperature": "2", "override_threshold": None}},
+        {"fr": {"temperature": 0, "override_threshold": 7}},
+        {"fr": {"temperature": True, "override_threshold": 0.2}},
+        {"en": {"temperature": 1.2}},  # no entry for French, none for "other"
+    ],
+)
+def test_lang_calibration_on_a_block_that_cannot_be_used_is_ignored(model, on, block):
+    meta, asked = model
+    meta["per_language"] = block
+    on("TEXT_LANG_CALIBRATION")
+    tm.text_agent(FRENCH)
+    assert asked == [1.3] and tm.override_threshold("fr") == 0.7
+
+
+def test_lang_calibration_on_one_usable_value_is_enough(model, on):
+    meta, asked = model
+    meta["per_language"] = {"fr": {"override_threshold": 0.92}}
+    on("TEXT_LANG_CALIBRATION")
+    tm.text_agent(FRENCH)
+    assert asked == [1.3] and tm.override_threshold("fr") == 0.92
+
+
+def test_lang_calibration_decides_with_the_threshold_of_the_language(
+    client, scores, on, monkeypatch
+):
+    meta = {"normalize": False, "max_length": 256, "temperature": 1.0, "override_threshold": 0.7}
+    monkeypatch.setattr(tm, "STATE", {"meta": {**meta, "per_language": PER_LANGUAGE}})
+    scan = {"raw_text": FRENCH, "sender_email": "info@unknownco.example"}
+    scores(text=0.90)
+    res = post(client, **scan)
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["confident_text"]
+    on("TEXT_LANG_CALIBRATION")
+    res = post(client, **scan)  # French needs 0.95 with this model
+    assert res["language"]["code"] == "fr"
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+    scores(text=0.96)
+    assert post(client, **scan)["forced_by"] == ["confident_text"]

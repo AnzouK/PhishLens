@@ -73,6 +73,7 @@ def test_every_candidate_is_off_by_default_and_health_does_not_list_any(client):
         "FREE_REPLY_TO_RULE",
         "EXTRA_BRANDS",
         "TEXT_MAX_LENGTH",
+        "TEXT_LANG_CALIBRATION",
     )
     assert [getattr(settings, name) for name in FLAGS] == [False] * len(FLAGS)
     assert not settings.IMPERSONATION_DOMAIN_ALLOW

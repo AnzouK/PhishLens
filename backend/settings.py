@@ -309,6 +309,11 @@ def _tokens(name: str, most: int) -> int:
 # file (256 for the published model), at most 512. 0 keeps the model's
 # own number. An alternative to TEXT_HEAD_TAIL, to measure against it.
 TEXT_MAX_LENGTH = _tokens("TEXT_MAX_LENGTH", 512)
+# The temperature and the override threshold of the text model are read
+# per language from the "per_language" block of its metadata file, when
+# the model has one (text_model.language_values). No published model has
+# one yet: on, the setting then changes nothing.
+TEXT_LANG_CALIBRATION = _on("TEXT_LANG_CALIBRATION")
 
 # A Safe Browsing match lifts the URL score to at least GSB_URL_FLOOR.
 # Other threat feeds blend in with REP_BLEND.
