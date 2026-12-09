@@ -123,7 +123,37 @@ class Cache:
         self._last_purge = 0.0
         self._init_db()
 
+    # An existing file is rebuilt once to switch on auto_vacuum only below
+    # this size: VACUUM copies the whole file and startup waits for it.
+    VACUUM_AT_OPEN_MAX_BYTES = 64 * 1024 * 1024
+
+    def _enable_auto_vacuum(self) -> None:
+        """Make SQLite give freed pages back to the disk after a purge.
+
+        Without auto_vacuum a file that once held a million rows keeps
+        that size forever, whatever the purge deletes. The mode is stored
+        in the file header and only takes effect on an empty file, or on
+        an existing one after a VACUUM. Any failure here is ignored: the
+        cache works the same without it, the file just does not shrink.
+        """
+        try:
+            db = sqlite3.connect(self.path, isolation_level=None)
+            try:
+                if db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+                    return
+                fresh = db.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] == 0
+                if not fresh and os.path.getsize(self.path) > self.VACUUM_AT_OPEN_MAX_BYTES:
+                    return
+                db.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                if not fresh:
+                    db.execute("VACUUM")
+            finally:
+                db.close()
+        except (sqlite3.Error, OSError):
+            pass
+
     def _init_db(self):
+        self._enable_auto_vacuum()
         with sqlite3.connect(self.path) as db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS reputation_cache (
@@ -219,15 +249,23 @@ class Cache:
         cutoff = int(time.time()) - CACHE_TTL_SEC
         try:
             with sqlite3.connect(self.path) as db:
-                db.execute("DELETE FROM reputation_cache WHERE stored_at <= ?", (cutoff,))
+                deleted = db.execute(
+                    "DELETE FROM reputation_cache WHERE stored_at <= ?", (cutoff,)
+                ).rowcount
                 if CACHE_MAX_ROWS > 0:
                     # Over the limit, the oldest rows go first.
-                    db.execute(
+                    deleted += db.execute(
                         "DELETE FROM reputation_cache WHERE url IN ("
                         "SELECT url FROM reputation_cache "
                         "ORDER BY stored_at DESC, url LIMIT -1 OFFSET ?)",
                         (CACHE_MAX_ROWS,),
-                    )
+                    ).rowcount
+                if deleted > 0:
+                    # Hand the freed pages back to the disk (a no-op when
+                    # the file was not opened with auto_vacuum). The pages
+                    # are only free once the deletes are committed.
+                    db.commit()
+                    db.execute("PRAGMA incremental_vacuum").fetchall()
         except sqlite3.OperationalError as e:
             if "no such table" in str(e).lower():
                 self._init_db()  # nothing to purge; later writes need the table

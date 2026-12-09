@@ -172,6 +172,85 @@ class TestCache:
         c._purge_sync()
         assert c.stats()["cache_entries"] == 5
 
+    def test_purge_gives_the_freed_pages_back_to_the_disk(self, tmp_path, monkeypatch):
+        import os
+        import sqlite3
+
+        path = str(tmp_path / "c.db")
+        c = rep.Cache(path)
+        with sqlite3.connect(path) as db:
+            assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # incremental
+        c._last_purge = rep.time.time()  # no purge during the writes
+        for i in range(400):
+            c._put_sync(f"http://h{i}.tld/" + "p" * 200, {"score": 0.0, "pad": "x" * 2000})
+        full = os.path.getsize(path)
+        monkeypatch.setattr(rep, "CACHE_MAX_ROWS", 5)
+        c._purge_sync()
+        assert c.stats()["cache_entries"] == 5
+        with sqlite3.connect(path) as db:
+            assert db.execute("PRAGMA freelist_count").fetchone()[0] == 0
+        assert os.path.getsize(path) < full / 10
+
+    def test_an_existing_cache_file_is_switched_to_auto_vacuum_once(self, tmp_path, monkeypatch):
+        import os
+        import sqlite3
+
+        path = str(tmp_path / "c.db")
+        # A file made by an earlier version: same table, no auto_vacuum.
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "CREATE TABLE reputation_cache (url TEXT PRIMARY KEY, "
+                "verdict TEXT NOT NULL, stored_at INTEGER NOT NULL)"
+            )
+            db.executemany(
+                "INSERT INTO reputation_cache VALUES (?, ?, ?)",
+                [
+                    (
+                        f"http://h{i}.tld",
+                        '{"score": 0.0, "pad": "' + "x" * 2000 + '"}',
+                        int(rep.time.time()),
+                    )
+                    for i in range(300)
+                ],
+            )
+            assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 0
+        c = rep.Cache(path)
+        assert c.stats()["cache_entries"] == 300  # the rows survive the rebuild
+        assert c._get_sync("http://h7.tld")["score"] == 0.0
+        full = os.path.getsize(path)
+        monkeypatch.setattr(rep, "CACHE_MAX_ROWS", 5)
+        c._purge_sync()
+        assert os.path.getsize(path) < full / 10
+
+    def test_a_large_existing_file_is_left_alone(self, tmp_path, monkeypatch):
+        import sqlite3
+
+        path = str(tmp_path / "c.db")
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE other (x)")
+        monkeypatch.setattr(rep.Cache, "VACUUM_AT_OPEN_MAX_BYTES", 1)
+        c = rep.Cache(path)
+        with sqlite3.connect(path) as db:
+            assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 0
+        c._put_sync("http://x.tld", {"score": 0.0})
+        c._purge_sync()  # incremental_vacuum is a no-op there, not an error
+        assert c.stats()["cache_entries"] == 1
+
+    def test_a_file_that_cannot_be_rebuilt_still_works(self, tmp_path, monkeypatch):
+        import sqlite3
+
+        path = str(tmp_path / "c.db")
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE other (x)")
+
+        def no_size(_path):
+            raise OSError("gone")
+
+        monkeypatch.setattr(rep.os.path, "getsize", no_size)
+        c = rep.Cache(path)
+        c._put_sync("http://x.tld", {"score": 0.0})
+        assert c.stats()["cache_entries"] == 1
+
     def test_row_limit_default(self):
         assert rep.CACHE_MAX_ROWS == 50000
 
