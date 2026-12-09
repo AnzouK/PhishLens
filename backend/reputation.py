@@ -805,8 +805,10 @@ class UrlVerdict:
     tiers_run: list[str] = field(default_factory=list)
     cached: bool = False
     raw_matches: list[dict[str, Any]] = field(default_factory=list)
-    # "client_budget" when Safe Browsing was not asked about this URL
-    # because the client had spent its hourly budget.
+    # Why Safe Browsing, when configured, said nothing about a URL it was
+    # meant to see: "client_budget" when the client had spent its hourly
+    # budget, "no_answer" when the daily quota was spent or the request
+    # failed. Empty for a URL past GSB_MAX_PER_SCAN (see check_urls).
     gsb_skipped: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -999,6 +1001,17 @@ class ReputationEngine:
             answer = await self.gsb.check_batch(batch) if batch else None
             if answer is not None:
                 gsb_hits, gsb_checked = answer, set(batch)
+            else:
+                # The daily quota is spent, or Safe Browsing failed or
+                # timed out: the same goes for these links. The links past
+                # GSB_MAX_PER_SCAN are not marked. That cap is how every
+                # long email is read, the links it leaves out are the
+                # repeats rank_links put last, and marking them would
+                # take "links checked" away from every newsletter. The
+                # two marked cases are a scan whose FIRST links went
+                # unseen.
+                for u in batch:
+                    verdicts[u].gsb_skipped = "no_answer"
 
         # The other feeds check what Safe Browsing didn't flag, or every
         # URL when it is disabled or out of quota.

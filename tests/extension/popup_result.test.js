@@ -86,8 +86,15 @@ test("the links badge says how many links were checked, unless some were left ou
     // This client's Safe Browsing budget left two links out: no claim.
     renderResult(safe({ url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 2 } }));
     assert.deepEqual(badges("url-badges"), []);
+    // Safe Browsing gave no answer (daily quota spent, error): no claim either.
+    renderResult(safe({ url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 0, gsb_unanswered: 3 } }));
+    assert.deepEqual(badges("url-badges"), []);
+    renderResult(safe({ url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 0, gsb_unanswered: 0 } }));
+    assert.deepEqual(badges("url-badges"), [["good", "3 links checked, none flagged"]]);
     // A flagged link is still shown.
     renderResult(safe({ url_reputation: { checked: 3, malicious_count: 1, sources_hit: ["urlhaus"], gsb_budget_skipped: 2 } }));
+    assert.deepEqual(badges("url-badges").map(([kind]) => kind), ["bad"]);
+    renderResult(safe({ url_reputation: { checked: 3, malicious_count: 1, sources_hit: ["urlhaus"], gsb_unanswered: 2 } }));
     assert.deepEqual(badges("url-badges").map(([kind]) => kind), ["bad"]);
 });
 

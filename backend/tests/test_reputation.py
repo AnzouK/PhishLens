@@ -624,6 +624,51 @@ class TestClientBudget:
         assert all("gsb_skipped" not in v for v in out)
         assert fusion.summarize_reputation(out).as_dict()["gsb_budget_skipped"] == 0
 
+    def test_links_safe_browsing_did_not_answer_for_say_so(self, tmp_path, offline, monkeypatch):
+        """The daily quota is spent, or the request failed: the links of
+        the batch are marked, those past the cap per scan are not."""
+        import fusion
+
+        monkeypatch.setattr(rep, "GSB_MAX_PER_SCAN", 2)
+        bad = "https://bad.tld/login"
+        urls = ["https://a.tld/", bad, "https://c.tld/"]
+
+        down = make_engine(tmp_path / "down", gsb=FakeGsb(set(), down=True))
+        down.phishtank = FakePhishTank({bad})
+        out = asyncio.run(down.check_urls(urls, "198.51.100.7"))
+        assert [v.get("gsb_skipped") for v in out] == ["no_answer", "no_answer", None]
+        summary = fusion.summarize_reputation(out).as_dict()
+        assert summary["gsb_unanswered"] == 2 and summary["gsb_budget_skipped"] == 0
+        # The other feeds still ran, and nothing is cached as clean.
+        assert out[1]["malicious"] is True and "gsb_clean" not in out[0]["tiers_run"]
+        assert asyncio.run(down.cache.get("https://a.tld/")) is None
+        assert "gsb_skipped" not in asyncio.run(down.cache.get(bad))
+
+        # The real client with its daily quota spent: no request leaves.
+        spent = make_engine(tmp_path / "spent")
+        spent.quota = rep.GsbQuota(limit=10, buffer=10)
+        spent.gsb = rep.GoogleSafeBrowsing("test-key", spent.quota)
+        out = asyncio.run(spent.check_urls(urls, "198.51.100.7"))
+        assert [v.get("gsb_skipped") for v in out] == ["no_answer", "no_answer", None]
+
+    def test_an_answer_or_no_safe_browsing_at_all_marks_nothing(self, tmp_path, offline):
+        import fusion
+
+        urls = ["https://a.tld/", "https://b.tld/"]
+        for name, gsb in (("up", FakeGsb(set())), ("none", None)):
+            eng = make_engine(tmp_path / name, gsb=gsb)
+            out = asyncio.run(eng.check_urls(urls, "198.51.100.7"))
+            assert all("gsb_skipped" not in v for v in out), name
+            summary = fusion.summarize_reputation(out).as_dict()
+            assert summary["gsb_unanswered"] == 0 and summary["gsb_budget_skipped"] == 0
+        # Both counts together: one link past the budget, one unanswered.
+        eng = make_engine(tmp_path / "both", gsb=FakeGsb(set(), down=True))
+        eng.budget = rep.ClientBudget(1)
+        out = asyncio.run(eng.check_urls(urls, "198.51.100.7"))
+        assert [v.get("gsb_skipped") for v in out] == ["no_answer", "client_budget"]
+        summary = fusion.summarize_reputation(out).as_dict()
+        assert summary["gsb_unanswered"] == 1 and summary["gsb_budget_skipped"] == 1
+
     def test_cached_links_cost_nothing(self, tmp_path, offline):
         gsb = FakeGsb(set())
         eng = make_engine(tmp_path, gsb=gsb)

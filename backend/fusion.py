@@ -77,6 +77,10 @@ class Reputation:
             "gsb_budget_skipped": sum(
                 1 for v in self.verdicts if v.get("gsb_skipped") == "client_budget"
             ),
+            # Links sent to Safe Browsing that got no answer: the daily
+            # quota was spent, or the request failed. Same effect on the
+            # clients. A separate count, so the first keeps its meaning.
+            "gsb_unanswered": sum(1 for v in self.verdicts if v.get("gsb_skipped") == "no_answer"),
             "verdicts": self.verdicts,
         }
 

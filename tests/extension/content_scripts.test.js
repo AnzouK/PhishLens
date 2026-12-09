@@ -1056,4 +1056,9 @@ test("the banner says the links were checked only when none was left out", () =>
     PL.showBanner(view, { ...SAFE, url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 2 } });
     assert.deepEqual(chips(), []);
     assert.equal(view.querySelectorAll(".pll-banner").length, 1);
+    // Safe Browsing gave no answer (daily quota spent, error): the same.
+    PL.showBanner(view, { ...SAFE, url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 0, gsb_unanswered: 3 } });
+    assert.deepEqual(chips(), []);
+    PL.showBanner(view, { ...SAFE, url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 0, gsb_unanswered: 0 } });
+    assert.deepEqual(chips(), ["Links checked, none flagged"]);
 });
