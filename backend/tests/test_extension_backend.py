@@ -1286,6 +1286,27 @@ class TestTypedHints:
         assert len(kept.subject) == 2000 and len(kept.link_urls) == 2000
         assert len(kept.link_urls[0]) == 20_000
 
+    @pytest.mark.parametrize("pad", [" " * 5000, "\n\t " * 2000, "\u00a0" * 3000])
+    def test_padding_cannot_push_a_forward_prefix_out_of_the_subject(self, client, pad):
+        # Outlook's subject is a title attribute, sent untrimmed.
+        subject = pad + "Fwd:" + pad + "Your invoice"
+        assert eb.ClientContext(subject=subject).subject == "Fwd: Your invoice"
+        assert eb.ParentEmail(subject=subject).subject == "Fwd: Your invoice"
+        r = client.post(
+            "/analyse",
+            json={"raw_text": TEXT, "client_context": {"origin": "outlook", "subject": subject}},
+        )
+        assert r.status_code == 200 and r.json()["forwarded"]["detected"] is True
+
+    def test_a_subject_keeps_its_words_and_a_non_string_is_still_refused(self):
+        assert eb.ClientContext(subject="  Meeting   moved\nto Friday ").subject == (
+            "Meeting moved to Friday"
+        )
+        assert eb.ClientContext(subject=None).subject is None
+        assert eb.ClientContext(subject="").subject == ""
+        with pytest.raises(ValueError):
+            eb.ClientContext(subject=["Fwd:"])
+
     def test_parent_fields_are_cut(self):
         kept = eb.ParentEmail(sender_email="a" * 5000, subject="s" * 5000)
         assert len(kept.sender_email) == 512 and len(kept.subject) == 2000

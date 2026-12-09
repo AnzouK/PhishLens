@@ -414,8 +414,20 @@ def _first(n: int):
 # MAX_LINK_URLS valid ones; 2,000 leaves room for the duplicates and the
 # non-web addresses it skips on the way.
 _LinkList = Annotated[list[Annotated[str, _first(20_000)]] | None, _first(2000)]
+
+
+def _subject_hint(v):
+    """Collapse runs of whitespace, then keep the first 2000 characters.
+
+    Outlook's subject comes from a title attribute, untrimmed. Cut first,
+    two thousand spaces before "Fwd:" would push the prefix out and the
+    forward would not be seen (detect_forwarded).
+    """
+    return " ".join(v.split())[:2000] if isinstance(v, str) else v
+
+
 # _model_text keeps 300 characters of the subject.
-_Subject = Annotated[str | None, _first(2000)]
+_Subject = Annotated[str | None, BeforeValidator(_subject_hint)]
 
 
 class ClientContext(BaseModel):
