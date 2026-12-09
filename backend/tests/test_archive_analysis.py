@@ -1,7 +1,7 @@
 """
-Archives, calendar invites, encrypted PDFs and risky file types (v1.14),
-RAR and 7z opened (v1.15.3). Everything is built in memory; the RAR and
-7z tests are skipped when rarfile / py7zr are not installed.
+Archives (ZIP, RAR, 7z), calendar invites, encrypted PDFs and risky file
+types. Everything is built in memory; the RAR and 7z tests are skipped
+when rarfile / py7zr are not installed.
 """
 
 from __future__ import annotations

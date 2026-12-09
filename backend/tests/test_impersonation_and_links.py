@@ -190,7 +190,7 @@ def test_microsoft_relay_keeps_the_trusted_path(client):
 
 
 # The standard parser raises on this To: header (a group with an empty
-# address): the email used to be refused with "Could not parse".
+# address). The email must still be analysed.
 UNPARSEABLE = (
     b"From: Bank <alerts@evil.example>\r\n"
     b'To: undisclosed-recipients:;; "" <@>\r\n'

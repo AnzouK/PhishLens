@@ -114,8 +114,8 @@ class TestHeuristicAgents:
         assert sa.url_agent(["http://10.0.0.1/login"]) >= 0.7
 
     def test_trained_url_agent_skipped_without_urls(self, monkeypatch):
-        # Regression (v1.10.1): the trained RF returned ~0.9 on link-free
-        # text and forced a phishing verdict on "meeting moved to 3pm".
+        # Without a link the trained model has nothing to score: whatever
+        # it would answer, the URL score stays low.
         class AlwaysPhishy:
             def get_prediction_with_confidence(self, _feats):
                 return {"phishing_probability": 0.9}
@@ -193,8 +193,8 @@ class TestHeuristicAgents:
         assert score == pytest.approx(0.45)
 
     def test_metadata_huge_from_header_is_fast(self, monkeypatch):
-        # Regression for CodeQL py/polynomial-redos: a crafted From: must
-        # not hang the heuristic.
+        # A crafted From: must not hang the heuristic (CodeQL
+        # py/polynomial-redos).
         monkeypatch.setattr(sa, "_METADATA_AGENT", None)
         evil = '"' + "!" + " " * 50_000 + "<x@y.z>"
         assert 0.0 <= sa.metadata_agent({"from": evil}) <= 1.0
@@ -307,8 +307,8 @@ class TestAnalyse:
         assert j["verdict"] == "safe"
 
     def test_forged_allowlisted_sender_is_not_trusted(self, client, monkeypatch):
-        # Regression (v2.0): the From: text alone used to unlock the
-        # allowlist, so a forged bank address got the softest path.
+        # The From: text alone never unlocks the allowlist: a forged bank
+        # address must not get the softest path.
         text_score(monkeypatch, 0.97)
         j = client.post(
             "/analyse",
@@ -335,9 +335,8 @@ class TestAnalyse:
         assert j["verdict"] == "phishing"
 
     def test_gsb_hit_overrides_allowlist(self, client, monkeypatch):
-        # Regression (v1.11.0): an allowlisted sender carrying a Safe
-        # Browsing-listed link used to stay "safe" because the trusted
-        # path disabled every override.
+        # A Safe Browsing hit forces the verdict on every path, the
+        # allowlisted sender's included.
         import types
 
         async def fake_check_urls(urls, client=""):

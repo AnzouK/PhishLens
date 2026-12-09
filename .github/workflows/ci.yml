@@ -70,9 +70,9 @@ jobs:
           cache: pip
 
       - name: System packages (Tesseract OCR)
-        # A stalled Ubuntu mirror once held this step for 15 minutes: each
-        # download times out after 30 s, the whole step is tried up to 3
-        # times, 2 minutes each.
+        # A stalled Ubuntu mirror must not hold the job: each download
+        # times out after 30 s, the whole step is tried up to 3 times,
+        # 2 minutes each.
         timeout-minutes: 7
         run: |
           APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"

@@ -52,8 +52,9 @@ _BLOCKS = ["p", "div", "tr", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "
 def html_to_text(html_src: str) -> str:
     """Return the text Gmail would show for an HTML body, hidden text last.
 
-    We drop <style>, <script> and <head>. A plain tag strip used to keep
-    the CSS ("25px", "roboto", "heading") and the text model read it as words.
+    We drop <style>, <script> and <head>: a plain tag strip would keep
+    the CSS ("25px", "roboto", "heading") and the text model would read
+    it as words.
     """
     soup = BeautifulSoup(without_inline_data(html_src)[:_MAX_PARSED], "html.parser")
     hidden = hidden_tags(soup)  # before the <style> sheets go

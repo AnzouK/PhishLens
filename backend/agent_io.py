@@ -1,6 +1,6 @@
 """
 PhishLens: loading the Random Forest agents without pickle.
-The URL and metadata agents used to be published as joblib files.
+The URL and metadata agents are published as skops files, not joblib.
 joblib is pickle underneath, and unpickling runs whatever code the file
 asks for: a tampered file on Hugging Face would mean code execution on
 every backend that downloads it (threat model, risk T1).

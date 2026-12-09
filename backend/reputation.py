@@ -1070,7 +1070,7 @@ def _gsb_batch(urls: list[str], limit: int) -> list[str]:
     """Return the first `limit` URLs in the caller's order.
 
     extension_backend.rank_links already ranks them. Ranking again here
-    used to put hidden links on new hosts ahead of a second visible link.
+    would put hidden links on new hosts ahead of a second visible link.
     """
     return list(urls)[:limit]
 

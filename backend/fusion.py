@@ -176,9 +176,8 @@ def decide_email(
     On the default path a confident text or sender score forces phishing.
     The link score only does with a threat-intel hit or a strong link sign
     (structured_agents.strong_link_sign). The trained URL model scores the
-    written-out links of real mailing-list mail near 1.0, and plain http
-    used to be enough to confirm it. That caused 14 of the 14 false alarms
-    on the public benchmark.
+    written-out links of real mailing-list mail near 1.0, so its score
+    alone, or with plain http only, must not decide (docs/evaluation.md).
 
     text_override is the text model's own threshold, lower for a calibrated
     model (see text_model.override_threshold).

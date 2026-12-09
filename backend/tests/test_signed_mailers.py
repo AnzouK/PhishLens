@@ -1,8 +1,8 @@
 """Signed notifications sent through a mailer, and the attacks that look like them.
 
-Regression tests for the false alarms of the November 2026 monthly
-benchmark on personal mail. All domains are made up; only the structure
-of the real messages is kept:
+The legitimate cases come from false alarms on personal mail
+(docs/evaluation.md). All domains are made up; only the structure of
+the real messages is kept:
 
 - a DKIM-aligned sender whose links all go through its mailer's click
   tracking (Brevo, Intercom, Tencent Cloud SES), with wording the text

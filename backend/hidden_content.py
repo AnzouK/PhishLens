@@ -851,7 +851,7 @@ def generated_text(soup, hidden: list | None = None) -> str:
     """Return the words a sheet draws with ::before and ::after content.
 
     The reader sees them but they are not in the document text, so a lure
-    written there used to escape the text model. We skip content that its
+    written there would escape the text model. We skip content that its
     own rule hides, content that would be unreadable on its element, and
     content for elements that are missing or inside a `hidden` part.
     Matching stays within the selector budget and returns 200 words at most.
