@@ -193,10 +193,50 @@ _BAIT_WORDS = frozenset(
         "update",
         "verification",
         "verify",
+        # French, without accents as in a domain name.
+        "colis",
+        "compte",
+        "facture",
+        "livraison",
+        "paiement",
+        "securite",
+        "suivi",
     ]
 )
 # Digits read as the letters they are typed for ("paypa1", "micr0soft").
 _DIGIT_LETTERS = (str.maketrans("013457", "oleast"), str.maketrans("013457", "oieast"))
+# A misspelling is only looked for in names of six letters or more. At
+# five, ordinary words sit one letter away from a brand: "email" (gmail),
+# "stream" (steam), "engine" (engie), "apply" (apple), "adore" (adobe),
+# "epost" (bpost), "amelie" (ameli).
+_MISSPELT_MIN = 6
+# Longer names that still have an ordinary word, a surname or a likely
+# company name one letter away. These are matched exactly, glued to a
+# bait word or written with digits, never one edit away.
+_NEVER_MISSPELT = frozenset(
+    [
+        "amazon",  # amazone, amazons
+        "binance",  # finance
+        "consensys",  # consensus
+        "correos",  # correo, correios
+        "google",  # goggle
+        "icloud",  # cloud
+        "impots",  # impot, impost
+        "itunes",  # tunes
+        "leclerc",  # leclercq
+        "paystack",  # haystack
+        "postnl",  # postal
+        "vinted",  # minted, tinted, vented
+        "wetransfer",  # etransfer
+        "youtube",  # youtuber
+        # A few letters and "bank", "group" or "holdings": other
+        # companies are called nearly the same (tbank, usagroup).
+        "dpdgroup",
+        "fbnholdings",
+        "gtbank",
+        "ubagroup",
+    ]
+)
 
 
 def _one_edit_apart(a: str, b: str) -> bool:
@@ -225,18 +265,22 @@ def _label_shows(label: str, name: str) -> bool:
 def _label_resembles(label: str, name: str) -> bool:
     """Return True when the label reads like the brand name without being
     it: the name glued to a bait word, written with digits, or one edit
-    away. Names under five letters are too short for that."""
+    away (see _MISSPELT_MIN). Names under five letters are too short for
+    any of that."""
     if len(name) < 5:
         return False
-    joined = label.replace("-", "")
-    if joined.startswith(name) and joined[len(name) :] in _BAIT_WORDS:
+    # Hyphens are dropped on both sides, or "credit-agricole-secure"
+    # would never start with "credit-agricole".
+    joined, glued = label.replace("-", ""), name.replace("-", "")
+    if joined.startswith(glued) and joined[len(glued) :] in _BAIT_WORDS:
         return True
-    if joined.endswith(name) and joined[: -len(name)] in _BAIT_WORDS:
+    if joined.endswith(glued) and joined[: -len(glued)] in _BAIT_WORDS:
         return True
+    misspelt = len(name) >= _MISSPELT_MIN and name not in _NEVER_MISSPELT
     for token in re.split(r"[^a-z0-9]+", label):
         if any(c.isdigit() for c in token) and name in {token.translate(t) for t in _DIGIT_LETTERS}:
             return True
-        if len(token) >= 5 and token.isalpha() and _one_edit_apart(token, name):
+        if misspelt and len(token) >= 5 and token.isalpha() and _one_edit_apart(token, name):
             return True
     return False
 
@@ -245,8 +289,9 @@ def brand_in_domain(domain: str) -> str | None:
     """Return the brand a sender's DOMAIN shows when the brand doesn't own it.
 
     "paypal-secure.example", "paypalsecure.example" and "paypa1.example"
-    give "paypal"; a name of five letters or more also matches one edit
-    away ("paypall", "micorsoft"). Only the organisational label is read,
+    give "paypal"; a name of six letters or more also matches one edit
+    away ("paypall", "micorsoft") unless an ordinary word is that close
+    (_NEVER_MISSPELT). Only the organisational label is read,
     never a subdomain. A domain that belongs to any brand, a WELL_KNOWN or
     allowlisted one, and those of IMPERSONATION_DOMAIN_ALLOW are left
     alone. Used when IMPERSONATION_DOMAIN_RULE is on.

@@ -223,7 +223,8 @@ def _on(name: str) -> bool:
 # "paypa1.example", "micr0soft-login.example") when the brand does not own
 # that domain, close misspellings included (sender_trust.brand_in_domain).
 # Counts like a brand in the display name. Risk: a real company whose
-# name contains or resembles a brand ("apply.example" next to "apple").
+# name contains a brand ("steam-cleaning.example") or is one letter from
+# a long one ("paypay.example" next to "paypal").
 IMPERSONATION_DOMAIN_RULE = _on("IMPERSONATION_DOMAIN_RULE")
 
 

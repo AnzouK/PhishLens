@@ -108,6 +108,18 @@ IMPOSTOR_DOMAINS = {
     "micorsoft.example": "microsoft",  # two letters swapped
     "pay-pal.example": "paypal",
     "credit-agricole.example": "credit agricole",
+    # A name with hyphens, glued to a bait word or next to one.
+    "credit-agricole-secure.example": "credit agricole",
+    "secure-credit-agricole.example": "credit agricole",
+    "creditagricole-compte.example": "credit agricole",
+    "assurance-maladie-verify.example": "ameli",
+    "e-leclerc-account.example": "leclerc",
+    "chronopostsuivi.example": "chronopost",  # French bait words
+    "colis-chronopost.example": "chronopost",
+    "facturenetflix.example": "netflix",
+    "app1e.example": "apple",  # five letters: digits and bait words still count
+    "gmailsecurite.example": "gmail",
+    "amaz0n.example": "amazon",  # never matched one edit away, still with digits
     "ubagroup-alerts.example": "uba",
     "mail.paypal-secure.example": "paypal",  # the organisational label is read
     "paypal.duckdns.org": "paypal",  # a customer name on a shared host
@@ -131,6 +143,15 @@ HONEST_DOMAINS = [
     "caf-conseil.example",
     "firstbank.example",  # a name in two words, glued: other banks are called that
     "kudos.example",  # a short name is not matched one edit away ("kuda")
+    "corp-email.example",  # one letter from a brand of five letters
+    "email-messaging.example",
+    "live-stream.example",
+    "search-engine.example",
+    "apply.example",
+    "epost.example",
+    "amelie.example",
+    "adore.example",
+    "credit-agricole-hotel.example",  # glued to a word that is no bait
     "paypal.secure-login.example",  # a subdomain is not the sender's label
     "",
     "localhost",
@@ -147,10 +168,88 @@ def test_brand_owned_and_unrelated_domains_are_left_alone(domain):
     assert st.brand_in_domain(domain) is None
 
 
-def test_known_risk_an_ordinary_word_one_letter_from_a_brand():
+def test_known_risk_an_ordinary_word_that_is_a_brand():
     """Why the rule is off until measured: these are not impostors."""
-    assert st.brand_in_domain("apply.example") == "apple"
     assert st.brand_in_domain("steam-cleaning.example") == "steam"
+    assert st.brand_in_domain("apple-orchard.example") == "apple"
+    # A real company one letter from a long name: PayPay, next to PayPal.
+    assert st.brand_in_domain("paypay.example") == "paypal"
+
+
+# Ordinary words, surnames and likely company names one edit from a brand
+# name of six letters or more. Each of these names is in _NEVER_MISSPELT.
+NEIGHBOURS = {
+    "amazon": ["amazone", "amazons"],
+    "binance": ["finance"],
+    "consensys": ["consensus"],
+    "correos": ["correo", "correios"],
+    "google": ["goggle"],
+    "icloud": ["cloud"],
+    "impots": ["impot", "impost"],
+    "itunes": ["tunes"],
+    "leclerc": ["leclercq"],
+    "paystack": ["haystack"],
+    "postnl": ["postal"],
+    "vinted": ["minted", "tinted", "vented"],
+    "wetransfer": ["etransfer"],
+    "youtube": ["youtuber"],
+    "dpdgroup": ["dpgroup"],
+    "fbnholdings": ["fbholdings"],
+    "gtbank": ["tbank"],
+    "ubagroup": ["usagroup", "ubsgroup"],
+}
+# Common English and French words that hold or resemble a brand's name.
+_ORDINARY_WORDS_TEXT = """
+    email emails gmails stream streams steamer steams team teams engine engines
+    apply apples ample maple amply applet adore adobes abode anode epost post
+    posts poste postes boost amelie amelia amelio jumbo fedora index google
+    cloud clouds tunes tuner finance finances balance minted tinted vented
+    invited printed postal portal haystack consensus goggle goggles amazone
+    amazons youtuber import imports impot paypay outlook office live meta zoom
+    room boom doom disney dropbox drop box netflix flix net pay pal payroll
+    colis suivi compte facture livraison paiement securite banque poste
+    courrier agricole credit maladie assurance generale societe travail france
+    relay mondial royal mail access first bank zenith kudos opal airtel
+    cartel spotify notify linked facebook casebook notebook instagram telegram
+    binary balance coin base mask valve power community steamy prime video
+"""
+ORDINARY_WORDS = _ORDINARY_WORDS_TEXT.split()
+
+
+@pytest.mark.parametrize("name,words", NEIGHBOURS.items())
+def test_a_long_name_next_to_an_ordinary_word_is_never_matched_one_edit_away(name, words):
+    assert name in st._NEVER_MISSPELT
+    for word in words:
+        assert st._one_edit_apart(word, name), (word, name)
+        assert st.brand_in_domain(f"{word}.example") is None, word
+        assert st.brand_in_domain(f"{word}-studio.example") is None, word
+    # The name itself, with a bait word or with digits, is still found.
+    brand = st.brand_in_domain(f"{name}-secure.example")
+    assert brand is not None and name in st._DOMAIN_NAMES[brand]
+    assert st.brand_in_domain(f"{name}secure.example") is not None
+
+
+def test_the_names_never_matched_one_edit_away_are_names_long_enough_to_be():
+    names = {n for group in st._DOMAIN_NAMES.values() for n in group}
+    assert {n for n in names if len(n) >= st._MISSPELT_MIN} >= st._NEVER_MISSPELT
+    assert set(NEIGHBOURS) == st._NEVER_MISSPELT
+
+
+def test_a_domain_made_of_an_ordinary_word_is_only_flagged_for_the_exact_name():
+    """One edit away never flags a common word. The words that ARE a
+    brand's name (outlook, zoom...) are the known risk of the rule."""
+    names = {n for group in st._DOMAIN_NAMES.values() for n in group}
+    for word in ORDINARY_WORDS:
+        if word not in names and word != "paypay":
+            assert st.brand_in_domain(f"{word}.example") is None, word
+
+
+def test_one_edit_is_read_from_six_letters():
+    assert st._MISSPELT_MIN == 6
+    for domain in ("gmial.example", "aple.example", "steem.example", "fedx.example"):
+        assert st.brand_in_domain(domain) is None, domain
+    for domain in ("paypall.example", "netfilx.example", "spotfy.example", "dropbx.example"):
+        assert st.brand_in_domain(domain) is not None, domain
 
 
 def test_one_edit_apart():
@@ -163,11 +262,11 @@ def test_one_edit_apart():
 
 
 def test_the_allow_list_and_the_known_domains_are_never_flagged(on):
-    assert st.brand_in_domain("apply.example") == "apple"
-    on("IMPERSONATION_DOMAIN_ALLOW", frozenset({"apply.example"}))
-    assert st.brand_in_domain("apply.example") is None
-    assert st.brand_in_domain("jobs.apply.example") is None
-    assert st.brand_in_domain("apply-now.example") == "apple"
+    assert st.brand_in_domain("steam-cleaning.example") == "steam"
+    on("IMPERSONATION_DOMAIN_ALLOW", frozenset({"steam-cleaning.example"}))
+    assert st.brand_in_domain("steam-cleaning.example") is None
+    assert st.brand_in_domain("jobs.steam-cleaning.example") is None
+    assert st.brand_in_domain("steam-cleaners.example") == "steam"
     # A domain of the allowlist or of WELL_KNOWN, whatever it resembles.
     trusted = next(iter(st.TRUSTED_DOMAINS))
     assert st.brand_in_domain(trusted) is None
