@@ -188,6 +188,7 @@ async function olScan(pane, btn) {
     const hidden = PL.hiddenParts(bodyEl);       // one walk for the text and the links
     const body = PL.textOf(bodyEl, hidden);
     const linkGroups = PL.linkGroupsOf(bodyEl, hidden);
+    const linkTexts = PL.linkTextsOf(bodyEl);
     const links = [...linkGroups.visible, ...linkGroups.hidden];
     const anchor = bannerSlot(pane);
 
@@ -213,6 +214,7 @@ async function olScan(pane, btn) {
                 link_urls: linkGroups.visible,
                 hidden_link_urls: linkGroups.hidden,
                 thread_messages: count,
+                ...(linkTexts.length ? { link_texts: linkTexts } : {}),
             },
         };
         const data = await PhishLensApi.analyse(payload);

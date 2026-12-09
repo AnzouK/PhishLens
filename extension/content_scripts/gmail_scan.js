@@ -80,7 +80,35 @@ function nothingToScan(emailView, hasAttachments, attBtn) {
     }
 }
 
-async function buildPayload(emailView, msg, { body, subject, linkGroups, count, sender }) {
+// The end of each attachment's name, never the name: "pdf", or "pdf.exe"
+// when a document extension is followed by another one (the usual way
+// to pass a program off as a document). At most 15. The server only
+// reads them when its RISKY_ATTACHMENT_NAME_RULE setting is on. Nothing
+// here changes when the attachments themselves are scanned.
+const DOCUMENT_EXTS = new Set(PhishLensConstants.ATTACHMENT_EXTS);
+function nameEnd(name) {
+    const last = PhishLensConstants.fileExt(name);
+    if (!/^[a-z0-9_-]{1,24}$/.test(last)) return "";
+    const base = PL.withoutInvisible(String(name).normalize("NFKC")).replace(/[\u3002\uff61\ufe52]/g, ".")
+        .split(/[/\\]/).pop().replace(/[.\s]+$/u, "");
+    const before = PhishLensConstants.fileExt(base.slice(0, base.lastIndexOf(".")));
+    return DOCUMENT_EXTS.has(before) ? `${before}.${last}` : last;
+}
+PL.attachmentNameEnd = nameEnd;
+
+function attachmentExts(emailView, msg) {
+    const strip = msg.querySelector(SEL.attachmentStrip) || emailView.querySelector(SEL.attachmentStrip);
+    if (!strip) return [];
+    const ends = new Set();
+    strip.querySelectorAll(`a[download], ${SEL.attachmentName}`).forEach((el) => {
+        const name = PL.tileName?.(el.getAttribute?.("download") || el.textContent) || "";
+        const end = name.length <= 260 ? nameEnd(name) : "";
+        if (end && ends.size < 15) ends.add(end);
+    });
+    return [...ends];
+}
+
+async function buildPayload(emailView, msg, { body, subject, linkGroups, linkTexts, count, sender }) {
     const shortBody = !body || body.length < PL.MIN_BODY;
     // Gmail ran SPF/DKIM/DMARC before delivery. Its results on the page
     // let the server trust a verified sender even without the headers.
@@ -88,6 +116,7 @@ async function buildPayload(emailView, msg, { body, subject, linkGroups, count, 
     const original = PL.opts.fullHeaders ? await PL.fetchOriginalMessage(msg) : null;
     console.info(PL.TAG, original ? `full headers: ${original.length} chars from Show original`
         : `full headers: not used (option ${PL.opts.fullHeaders ? "on" : "off"})`);
+    const exts = attachmentExts(emailView, msg);
     const payload = {
         // With the original, the headers come from it but the text is the
         // one the page shows, because plain-text parts spell URLs out and
@@ -108,6 +137,9 @@ async function buildPayload(emailView, msg, { body, subject, linkGroups, count, 
             link_urls: linkGroups.visible,
             hidden_link_urls: linkGroups.hidden,
             thread_messages: count,
+            // Two optional hints, absent from most scans.
+            ...(linkTexts.length ? { link_texts: linkTexts } : {}),
+            ...(exts.length ? { attachment_exts: exts } : {}),
         },
     };
     return { payload, fullHeaders: !!original };
@@ -121,6 +153,7 @@ async function runScan(emailView, btn) {
     const sender = msg.querySelector(SEL.sender) || emailView.querySelector(SEL.sender) || {};
     const subject = emailView.querySelector(SEL.subject)?.textContent?.trim() || "";
     const linkGroups = PL.linkGroupsOf(bodyEl, hidden);
+    const linkTexts = PL.linkTextsOf(bodyEl);
     const links = [...linkGroups.visible, ...linkGroups.hidden];
     const hasAttachments = !!(msg.querySelector(SEL.attachmentStrip) || emailView.querySelector(SEL.attachmentStrip));
     const attBtn = emailView.querySelector(".pll-scan-btn--all");
@@ -137,7 +170,7 @@ async function runScan(emailView, btn) {
 
     PL.setBtnLoading(btn, true);
     try {
-        const { payload, fullHeaders } = await buildPayload(emailView, msg, { body, subject, linkGroups, count, sender });
+        const { payload, fullHeaders } = await buildPayload(emailView, msg, { body, subject, linkGroups, linkTexts, count, sender });
         const data = await PhishLensApi.analyse(payload);
         PL.showBanner(emailView, { ...data, _threadMessages: count, _fullHeaders: fullHeaders });
         const senderText = payload.sender_email || payload.sender_name || "";

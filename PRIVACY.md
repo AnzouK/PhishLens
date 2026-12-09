@@ -32,6 +32,9 @@ When a scan runs, the extension reads from the open Gmail or Outlook page:
 
 - the text of the message, its subject and the sender's name and address;
 - the targets of the links in the message;
+- in Gmail, the extension of each attachment's name (`pdf`, or `pdf.exe`
+  when a document extension is followed by another one), never the name
+  itself and not the file;
 - the authentication hints Gmail shows (mailed-by, signed-by);
 - with **Read full headers** on (default), the original message as
   Gmail's "Show original" page provides it: all headers and the text

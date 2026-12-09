@@ -53,7 +53,7 @@ function page(messages, { reply = REPLY, storage = { backend: "local" }, attachm
     doc.body.append(view);
     const btn = PL.scanButton({ label: "Scan", title: "Scan", onClick() {} });
     const analysed = () => sent.filter((m) => m.type === "phishlens.analyse").map((m) => m.payload);
-    return { PL, view, btn, sent, analysed, attachmentClicks: () => clicks };
+    return { PL, view, btn, sent, analysed, doc, attachmentClicks: () => clicks };
 }
 
 test("a Gmail scan sends the text, the sender and the links of the open email", async () => {
@@ -136,4 +136,80 @@ test("nothing leaves before the Cloud notice is accepted", async () => {
     view.querySelector(".pll-banner__close").dispatch("click");
     await scan;
     assert.equal(sent.length, 0);
+});
+
+// Two optional hints for rules the server keeps off by default
+// (docs/operations.md, "Detection candidates"). Most scans send neither.
+function link(view, text, href, doc) {
+    const a = doc.createElement("a");
+    a.href = href;
+    a.append(text);
+    view.querySelector(".a3s").append(a);
+}
+
+test("an ordinary scan sends no link text and no attachment extension", async () => {
+    const { PL, view, btn, analysed, doc } = page([{ email: "a@b.example", links: ["https://track.example/confirm"] }]);
+    link(view, "https://track.example/confirm", "https://track.example/confirm", doc);
+    link(view, "shop.example", "https://www.shop.example/sale", doc);
+    link(view, "bank.example", "https://secure.bank.example/", doc);
+    await PL.runScan(view, btn);
+    const ctx = analysed()[0].client_context;
+    assert.equal("link_texts" in ctx, false);
+    assert.equal("attachment_exts" in ctx, false);
+});
+
+test("a link shown as one address that opens another is sent with its text", async () => {
+    const { PL, view, btn, analysed, doc } = page([{ email: "a@b.example" }]);
+    link(view, " https://www.paypal.com/signin ", "https://evil.example/x", doc);
+    link(view, "www.bank.example", "https://other.example/login", doc);
+    link(view, "Click here to open paypal.com", "https://evil.example/y", doc);   // a sentence, not an address
+    link(view, "paypal.com", "mailto:someone@evil.example", doc);
+    link(view, `long.example/${"p".repeat(300)}`, "https://evil.example/z", doc);
+    await PL.runScan(view, btn);
+    const texts = JSON.parse(JSON.stringify(analysed()[0].client_context.link_texts));
+    assert.deepEqual(texts.slice(0, 2), [
+        { text: "https://www.paypal.com/signin", url: "https://evil.example/x" },
+        { text: "www.bank.example", url: "https://other.example/login" },
+    ]);
+    assert.equal(texts.length, 3);
+    assert.equal(texts[2].text.length, 120);
+});
+
+test("at most ten link texts are sent", () => {
+    const { PL, view, doc } = page([{ email: "a@b.example" }]);
+    for (let i = 0; i < 30; i++) link(view, `site${i}.example`, `https://evil.example/${i}`, doc);
+    assert.equal(PL.linkTextsOf(view.querySelector(".a3s")).length, 10);
+    assert.deepEqual([...PL.linkTextsOf(null)], []);
+});
+
+test("the end of an attachment's name is all that is read from it", () => {
+    const { PL } = page([{ email: "a@b.example" }]);
+    const cases = {
+        "Invoice March.pdf": "pdf",
+        "john.smith.pdf": "pdf",              // no part of the name
+        "report.v2.final.DOCX": "docx",
+        "invoice.pdf.exe": "pdf.exe",
+        "photo.jpg   .js": "jpg.js",
+        "archive.zip.scr": "zip.scr",
+        "README": "",
+        "weird.ext with spaces": "",
+        "notes.": "",
+    };
+    for (const [name, end] of Object.entries(cases)) assert.equal(PL.attachmentNameEnd(name), end, name);
+});
+
+test("a Gmail scan sends the extensions of the attachment tiles", async () => {
+    const { PL, view, btn, analysed, doc, attachmentClicks } = page([{ email: "a@b.example" }], { attachments: true });
+    const strip = view.querySelector(".aQH");
+    for (const name of ["Invoice March.pdf 320 KB", "invoice.pdf.exe", "second.pdf"]) {
+        const tile = doc.createElement("span");
+        tile.className = "aV3";
+        tile.append(name);
+        strip.append(tile);
+    }
+    await PL.runScan(view, btn);
+    const ctx = analysed()[0].client_context;
+    assert.deepEqual([...ctx.attachment_exts], ["pdf", "pdf.exe"]);
+    // The attachment scan itself is triggered as before: not by this.
+    assert.equal(attachmentClicks(), 0);
 });
