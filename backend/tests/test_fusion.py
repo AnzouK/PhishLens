@@ -131,7 +131,7 @@ class TestDecideEmail:
         assert not self.decide(p_text=0.75).high_conf
 
     def test_url_score_alone_needs_a_strong_sign(self):
-        # plain http or a long link no longer confirms the link model
+        # plain http or a long link does not confirm the link model
         v = self.decide(p_url=0.94, p_meta=0.49)
         assert not v.high_conf and not v.is_phishing
         assert self.decide(p_url=0.95, strong=True).high_conf
