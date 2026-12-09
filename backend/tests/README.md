@@ -7,47 +7,36 @@ score, and the reputation tests replace every threat-intel tier with an
 in-process fake. Tests that need an optional dependency (Tesseract,
 OpenCV, scikit-learn, skops) skip themselves when it is missing.
 
-What each file covers:
+The files fall into five groups:
 
-- `test_auth_headers.py` checks RFC 7489 SPF, DKIM and DMARC parsing,
-  organisational-domain alignment and spoof rejection.
-- `test_attachment_analysis.py` covers MIME sniffing, the size cap, HTML
-  feature flags and unsupported types.
-- `test_ocr.py` covers OCR of images and scanned PDFs, QR decoding and
-  image size limits.
-- `test_office_analysis.py` covers Word, Excel and PowerPoint text and
-  links, macros, remote templates, DDE, zip bombs, and legacy and
-  encrypted files.
-- `test_feature_extraction.py` pins the URL and metadata features the
-  Random Forest agents consume.
-- `test_reputation.py` covers the SQLite cache and its TTL, the Safe
-  Browsing daily quota, cascade scoring and cache reuse.
-- `test_agent_io.py` checks the skops round trip of the agents and the
-  type allowlist.
-- `test_reputation_clients.py` runs the Safe Browsing, PhishTank and
-  URLhaus clients against fake HTTP servers.
-- `test_fusion.py` tests every verdict rule, from trust-path precedence
-  and weights to overrides, the attachment bonus and droppers.
-- `test_text_model.py` tests the text agent wrapper and LIME selection
-  with stand-ins for torch, transformers and LIME.
-- `test_model_cache.py` covers the start without Hugging Face
-  (`MODEL_CACHE_DIR`, `AGENTS_CACHE_DIR`): copy, fallbacks to the
-  download, symbolic links and folder names.
-- `test_structured_agents.py` covers loading the trained URL and
-  metadata agents, pickle refusal and the rule fallback.
-- `test_rf_agent.py` covers inference of the Random Forest agents
-  (feature padding, joblib fallback).
-- `test_bypass_*.py` holds every way we found to make a phishing email
-  look safer, grouped by topic. `sender` covers forged results and
-  impersonation, `html` hidden text and links, `text` invisible
-  characters and source shown as text, `urls` URL tricks and known
-  sites, `attachments` pages, scripts, archives and file names, and
-  `office` Office and OLE2 documents. The JSON files in
-  `tests/fixtures/` are shared with the extension's tests through
-  `conftest.shared_cases`.
-- `test_extension_backend.py` covers the endpoints, request limits and
-  errors, the trust paths (allowlist only for authenticated senders),
-  attachment trust inheritance and `/metrics`.
+- **Endpoints and requests** (`test_extension_backend.py`,
+  `test_middleware.py`, `test_proxy_secret.py`, `test_result_cache.py`,
+  `test_feedback.py`, `test_metadata_model_off.py`): the API as a client
+  sees it, with its limits, errors, typed hints, rate limits, proxy
+  secret, caches and the trust paths.
+- **Scoring** (`test_fusion.py`, `test_auth_headers.py`,
+  `test_feature_extraction.py`, `test_impersonation_and_links.py`,
+  `test_signed_mailers.py`, `test_language.py`, `test_text_normalize.py`,
+  `test_redaction.py`): the verdict rules, SPF, DKIM and DMARC parsing,
+  the features and the text handling that feed them.
+- **Models and their loading** (`test_text_model.py`,
+  `test_model_cache.py`, `test_structured_agents.py`, `test_rf_agent.py`,
+  `test_agent_io.py`): the text agent and the Random Forest agents with
+  stand-ins for torch, transformers and LIME, the start without Hugging
+  Face, the skops format and the rule fallbacks.
+- **Attachments and threat intel** (`test_attachment_analysis.py`,
+  `test_pdf_links.py`, `test_office_analysis.py`,
+  `test_archive_analysis.py`, `test_ocr.py`, `test_reputation.py`,
+  `test_reputation_clients.py`): PDF, HTML, Office files, archives, OCR
+  and QR codes, then the reputation cascade, its cache and its clients
+  against fake servers.
+- **Evasion and repository checks** (`test_bypass_*.py`, and
+  `test_benchmark.py`, `test_build_extension.py`, `test_site_*.py`,
+  `test_readme_anchors.py`): every way we found to make a phishing email
+  look safer, grouped by topic (sender, html, text, urls, attachments,
+  office), and checks that the scripts, the built site and the docs
+  stay consistent. The JSON files in `tests/fixtures/` are shared with
+  the extension's tests through `conftest.shared_cases`.
 
 To run them locally:
 

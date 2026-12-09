@@ -287,17 +287,31 @@ Docker health check of `Dockerfile.local` and `docker-compose.yml` calls
 `GET /reputation/stats` gives the cache hit rate, the Safe Browsing
 quota left and the PhishTank feed size, refreshed every 30 s.
 
-`GET /metrics` serves Prometheus metrics: requests, latency and
-`phishlens_verdicts_total{endpoint, verdict, trust_path}`.
+`GET /metrics` serves Prometheus metrics on a self-hosted server
+(`METRICS_ENABLED=1`, the default): requests, latency and
+`phishlens_verdicts_total{endpoint, verdict, trust_path}`. The number to
+watch is the share of phishing verdicts over time. A jump means an
+attack wave or a regression, and a drop to zero means something upstream
+broke (a Gmail change, an extension bug). Keep `/metrics` private:
+forward only the API paths from the proxy (`/analyse*`, `/explain*`,
+`/health`, `/reputation*`, `/feedback`).
 
-Keep `/metrics` private: forward only the API paths from the proxy
-(`/analyse*`, `/explain*`, `/health`, `/reputation*`, `/feedback`), as
-the Pages Function does for PhishLens Cloud, or turn it off with
-`METRICS_ENABLED=0`, as PhishLens Cloud does so that its Cloud Run
-address does not answer `/metrics` either. The number to watch is the
-share of phishing verdicts over time. A jump means an attack wave or a
-regression, and a drop to zero means something upstream broke (a Gmail
-change, an extension bug).
+PhishLens Cloud does not serve `/metrics` at all: the Pages Function
+never forwards it, and `METRICS_ENABLED=0` keeps the Cloud Run address
+from answering it. There, look at the logs instead:
+
+- the request log of the Cloud Run service (Cloud Logging) for the
+  status codes and the latency of each call: a run of `5xx`, of `503`
+  (too many heavy requests at once, see `MAX_CONCURRENT_EXPLAIN`) or of
+  `429` (rate limits) shows there;
+- the backend's own lines in the same log: a failed start, a source of
+  threat intel that does not answer, an agent that fell back to its
+  rules are warnings, and an analysis that failed is an error with the
+  reference shown to the user;
+- `/health` and `/reputation/stats` through `https://phishlens.dev`.
+
+The share of phishing verdicts cannot be read there: verdicts are
+counted in `/metrics` only and are not written to the logs.
 
 Logs go to stdout (`docker logs phishlens`, Cloud Logging on PhishLens
 Cloud). Email content is never logged.
@@ -338,9 +352,11 @@ docker run --rm --network host -v "$PWD":/mnt/locust locustio/locust \
   --headless -u 10 -r 2 -t 2m --csv /mnt/locust/loadtest --only-summary
 ```
 
-On the earlier PhishLens Cloud host (4 ARM cores, CPU only, 10 users,
-multilingual model, 2026-10-15), short text scans took a median of 65 ms
-and a p95 of 120 ms, with 0 failures out of 472 requests. The test
+These figures were measured on the earlier PhishLens Cloud host, not on
+the current Cloud Run service, where the test has not been run again:
+with 4 ARM cores, CPU only, 10 users and the multilingual model
+(2026-10-15), short text scans took a median of 65 ms and a p95 of
+120 ms, with 0 failures out of 472 requests. The test
 emails are short. A typical email of about 250 tokens takes about 190 ms
 ([evaluation](evaluation.md#results)).
 
