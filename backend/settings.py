@@ -53,7 +53,9 @@ _cache_dir = os.environ.get("AGENTS_CACHE_DIR", "").strip()
 AGENTS_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
 # skops files are loaded with a type allowlist. Pickle (joblib) runs code
 # when loaded, so it is refused unless AGENTS_ALLOW_PICKLE=1 (only for an
-# old local copy of the agents that was never converted).
+# old local copy of the agents that was never converted). Deprecated: the
+# setting and the pickle path go away in the next major version, and the
+# server says so at startup while it is on.
 AGENTS_ALLOW_PICKLE = os.environ.get("AGENTS_ALLOW_PICKLE", "0") == "1"
 
 # Server

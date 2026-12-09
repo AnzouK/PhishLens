@@ -178,3 +178,22 @@ def test_trained_url_agent_scores_visible_links(tmp_path, monkeypatch, no_hub):
     monkeypatch.setattr(sa, "_FEATURE_EXTRACT", Features())
     body = "Pay here https://example.org/pay"
     assert sa.url_agent(["https://example.org/pay"], body_text=body) > 0.5
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_pickle_setting_warns_at_startup_that_it_will_go(
+    tmp_path, monkeypatch, no_hub, caplog, allowed
+):
+    """AGENTS_ALLOW_PICKLE still works, and says at each start that it is
+    deprecated; nothing is said while it is off."""
+    _write_agent(tmp_path / "url.skops")
+    monkeypatch.setenv("URL_AGENT_PATH", str(tmp_path / "url.skops"))
+    monkeypatch.setattr(sa, "AGENTS_ALLOW_PICKLE", allowed)
+    with caplog.at_level("WARNING", logger="phishlens.structured_agents"):
+        sa.load()
+    assert sa.url_model_ready()
+    said = "AGENTS_ALLOW_PICKLE=1 is deprecated" in caplog.text
+    assert said is allowed
+    if allowed:
+        assert "next major version" in caplog.text
+        assert "convert_agents_to_skops.py" in caplog.text

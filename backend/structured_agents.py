@@ -318,6 +318,14 @@ def load() -> None:
     Whatever is missing falls back to the rules.
     """
     global _URL_AGENT, _METADATA_AGENT, _FEATURE_EXTRACT
+    if AGENTS_ALLOW_PICKLE:
+        # Said at every start while it is on, whether or not a pickle
+        # file ends up being loaded, so nobody learns it at the upgrade.
+        logger.warning(
+            "AGENTS_ALLOW_PICKLE=1 is deprecated and will be removed in the next major "
+            "version: convert the agent files with scripts/convert_agents_to_skops.py "
+            "and unset it."
+        )
     try:
         from feature_extraction import FeatureExtractor
         from rf_agent import RandomForestAgent

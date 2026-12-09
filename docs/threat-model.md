@@ -111,7 +111,8 @@ only when they are host names (`test_bypass_sender.py`,
 `content_scripts.test.js`).
 
 T1. The allowlist covers scikit-learn, NumPy, SciPy and the builtins
-only, and pickle is refused unless `AGENTS_ALLOW_PICKLE=1`. For T3, the
+only, and pickle is refused unless `AGENTS_ALLOW_PICKLE=1` (deprecated,
+removed in the next major version). For T3, the
 three agents are independent and threat intel comes on top. For T4,
 the hosts that serve many unrelated users (`bit.ly`,
 `storage.googleapis.com`) are listed in `SHARED_PATH_HOSTS`, and on them

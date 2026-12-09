@@ -257,7 +257,7 @@ instance's memory, exactly like the download it replaces.
 | `CRYPTO_LINK_RULE` | `1` | Flag a DKIM-signed or DMARC-verified sender (`crypto_verified` and `dmarc_verified` paths) whose links all lead elsewhere and whose wording looks like phishing |
 | `METADATA_MODEL_ENABLED` | `0` | The trained header model; off because it flags most modern legitimate headers. While off, its file is not downloaded or loaded |
 | `MODEL_CACHE_DIR` / `AGENTS_CACHE_DIR` | empty | Folders to copy the text model and the agents from at startup instead of downloading them; see [Start without Hugging Face](#start-without-hugging-face) |
-| `AGENTS_ALLOW_PICKLE` | `0` | `1` also loads pickle (joblib) agents, which run code when loaded; only for an old local copy never converted to skops (`scripts/convert_agents_to_skops.py`) |
+| `AGENTS_ALLOW_PICKLE` | `0` | `1` also loads pickle (joblib) agents, which run code when loaded; only for an old local copy never converted to skops (`scripts/convert_agents_to_skops.py`). Deprecated: it will be removed in the next major version, and the server logs a warning at startup while it is on |
 | `RATE_LIMIT_ANALYSE` | `30/minute` | Per IP; also `RATE_LIMIT_ATTACHMENT`, `RATE_LIMIT_EXPLAIN`, `RATE_LIMIT_FEEDBACK` |
 | `MAX_CONCURRENT_EXPLAIN` / `MAX_CONCURRENT_ATTACHMENT` | `2` / `2` | Explanations and attachment analyses one process runs at a time, whoever asks; one more gets `503` with `Retry-After: 5` at once instead of queueing. `0` removes the limit |
 | `RATE_LIMIT_DEFAULT` | `60/minute` | Per IP, for the routes without a limit of their own (`/`, `/reputation/stats`); `/health` is never limited |
