@@ -30,12 +30,28 @@ async function load(answers) {
         document.body.append(node);
     }
     document.getElementById("demo-submit").textContent = "Check";
+    // The two tabs of the form ("Paste text", "Upload a file").
+    for (const id of ["tab-text", "tab-file"]) {
+        const tab = document.createElement("button");
+        tab.id = id;
+        tab.className = "tab";
+        document.body.append(tab);
+    }
+    const posted = [];
     const ctx = {
         document, URL, Promise, Intl, Date, Math, Number, String, JSON, Error, Set,
         location: { hostname: "phishlens.dev" },
         navigator: { clipboard: {} },
         AbortSignal: { timeout: () => undefined },
-        fetch: async (url) => {
+        // Reads a fake file ({ name, size, type, bytes }) as a data: URL.
+        FileReader: class {
+            readAsDataURL(f) {
+                this.result = `data:${f.type || "application/octet-stream"};base64,${Buffer.from(f.bytes || "").toString("base64")}`;
+                this.onload();
+            }
+        },
+        fetch: async (url, init) => {
+            if (init?.method === "POST") posted.push({ url: String(url), body: JSON.parse(init.body) });
             const key = Object.keys(answers).find((k) => String(url).endsWith(k));
             if (!key) throw new Error("offline");
             return answers[key];
@@ -55,7 +71,15 @@ async function load(answers) {
         await $("demo-form").listeners.submit[0]({ preventDefault() {} });
         await new Promise((r) => setTimeout(r, 0));
     };
-    return { $, submit, out: $("demo-result") };
+    // Picks a file in the "Upload a file" tab and submits the form.
+    const submitFile = async (file) => {
+        $("tab-file").dispatch("click");
+        $("demo-file").files = [file];
+        $("demo-file").dispatch("change");
+        await $("demo-form").listeners.submit[0]({ preventDefault() {} });
+        await new Promise((r) => setTimeout(r, 0));
+    };
+    return { $, submit, submitFile, posted, out: $("demo-result") };
 }
 
 const RESULT = {
@@ -135,4 +159,48 @@ test("a server error is shown as text", async () => {
     assert.equal(out.querySelectorAll("img").length, 0);
     assert.deepEqual(out.children.map((c) => [c.className, c.textContent]),
         [["verdict verdict--bad", "js_failed"], ["muted", EVIL]]);
+});
+
+// The list of supported files comes from extension/lib/constants.js (the
+// site serves a copy): what the extension accepts, the form accepts.
+const ATTACHMENT = { verdict: "safe", agents: { text: { phishing_probability: 0.1 }, url: { phishing_probability: 0.1 } },
+    sender_auth: {}, url_reputation: {}, attachment: { kind: "html", notable_features: [] } };
+
+for (const name of ["drawing.svg", "saved page.mht", "Template.DOTM", "archive.svgz", "page.xhtml"]) {
+    test(`the form accepts ${name}`, async () => {
+        const { $, submitFile, posted } = await load({ "/analyse_attachment": json(ATTACHMENT) });
+        await submitFile({ name, size: 2048, type: "", bytes: "<svg/>" });
+        assert.equal($("demo-file-error").textContent, "");
+        assert.deepEqual(posted.map((p) => p.url.replace(/^.*(?=\/analyse)/, "")), ["/analyse_attachment"]);
+        assert.deepEqual(posted[0].body, { content_b64: Buffer.from("<svg/>").toString("base64"), filename: name, mime_type: null });
+    });
+}
+
+test("an .eml file goes to /analyse", async () => {
+    const { $, submitFile, posted } = await load({ "/analyse": json(RESULT), "/explain": json({ features: [] }) });
+    await submitFile({ name: "message.eml", size: 2048, type: "message/rfc822", bytes: "Subject: hi" });
+    assert.equal($("demo-file-error").textContent, "");
+    assert.equal(posted[0].url.endsWith("/analyse"), true);
+    assert.deepEqual(posted[0].body, { raw_email_b64: Buffer.from("Subject: hi").toString("base64") });
+});
+
+for (const name of ["setup.exe", "notes.pages", "invoice.pdf.exe", "no extension", "drawing.svg.lnk"]) {
+    test(`the form refuses ${name} and sends nothing`, async () => {
+        const { $, submitFile, posted } = await load({ "/analyse_attachment": json(ATTACHMENT) });
+        await submitFile({ name, size: 2048, type: "", bytes: "x" });
+        assert.equal($("demo-file-error").textContent, "js_err_type");
+        assert.equal($("drop-zone").getAttribute("aria-invalid"), "true");
+        assert.deepEqual(posted, []);
+    });
+}
+
+test("the file picker lists every supported extension, from constants.js", async () => {
+    const { $ } = await load({});
+    const { ATTACHMENT_EXTS } = require(path.join(ROOT, "extension", "lib", "constants.js"));
+    const accept = $("demo-file").accept.split(",");
+    assert.deepEqual(accept, [".eml", ...ATTACHMENT_EXTS.map((e) => "." + e)]);
+    for (const ext of [".svg", ".mht", ".dotm"]) assert.ok(accept.includes(ext), ext);
+    // The copy the site serves is the extension's file, byte for byte.
+    assert.equal(fs.readFileSync(path.join(ROOT, "site", "constants.js"), "utf8"),
+        fs.readFileSync(path.join(ROOT, "extension", "lib", "constants.js"), "utf8"));
 });

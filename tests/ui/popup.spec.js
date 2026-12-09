@@ -367,3 +367,71 @@ test("a forwarded email shown with caution says why and shows a warn badge", asy
     await expect(page.locator("#meta-badges .badge--warn")).toHaveText("Forwarded: boss@example.com");
     await expect(page.locator('.agent[data-agent="text"]')).toHaveAttribute("data-level", "low");
 });
+
+test("the arrow keys, Home and End move between the File and Paste tabs", async ({ page }) => {
+    await page.goto(`${base}/popup/popup.html`);
+    const file = page.locator("#tab-file");
+    const paste = page.locator("#tab-paste");
+    // The selected tab is the only Tab stop, has the focus and shows its panel.
+    const expectOn = async (on, off, panel) => {
+        await expect(on).toBeFocused();
+        await expect(on).toHaveAttribute("aria-selected", "true");
+        await expect(on).toHaveAttribute("tabindex", "0");
+        await expect(off).toHaveAttribute("aria-selected", "false");
+        await expect(off).toHaveAttribute("tabindex", "-1");
+        await expect(page.locator(`#panel-${panel}`)).toHaveClass(/tab-panel--active/);
+        await expect(page.locator(`#panel-${panel === "file" ? "paste" : "file"}`)).not.toHaveClass(/tab-panel--active/);
+    };
+    await file.focus();
+    await page.keyboard.press("ArrowRight");
+    await expectOn(paste, file, "paste");
+    await page.keyboard.press("ArrowRight");        // wraps to the first tab
+    await expectOn(file, paste, "file");
+    await page.keyboard.press("ArrowLeft");         // wraps to the last tab
+    await expectOn(paste, file, "paste");
+    await page.keyboard.press("Home");
+    await expectOn(file, paste, "file");
+    await page.keyboard.press("End");
+    await expectOn(paste, file, "paste");
+    await page.keyboard.press("ArrowUp");
+    await expectOn(file, paste, "file");
+    await page.keyboard.press("ArrowDown");
+    await expectOn(paste, file, "paste");
+    // A letter is not a tab key: nothing moves.
+    await page.keyboard.press("a");
+    await expectOn(paste, file, "paste");
+});
+
+test("insights: the Remove button deletes one entry after a confirmation", async ({ page }) => {
+    await page.goto(`${base}/popup/popup.html`);
+    await page.evaluate(async () => {
+        const agents = { text: 0.9, url: 0.1, metadata: 0.2 };
+        await window.PhishLensHistory.saveScan({ source: "gmail", subject: "Invoice overdue", verdict: "phishing", score: 0.9, agents, lang: "en" });
+        await window.PhishLensHistory.saveScan({ source: "gmail", subject: "Lunch on Friday", verdict: "safe", score: 0.1, agents, lang: "en" });
+    });
+    await page.click("#insights-btn");
+    const rows = page.locator("#history-list .history-item");
+    await expect(rows).toHaveCount(2);
+    const invoice = rows.filter({ hasText: "Invoice overdue" });
+    const remove = invoice.locator(".review-btn--remove");
+    await expect(remove).toHaveText("Remove");
+    await expect(remove).toHaveAttribute("aria-label", "Remove this entry from the history");
+
+    // Refusing the confirmation keeps the entry.
+    const asked = [];
+    page.once("dialog", (dialog) => { asked.push(dialog.message()); dialog.dismiss(); });
+    await remove.click();
+    await expect(rows).toHaveCount(2);
+
+    page.once("dialog", (dialog) => { asked.push(dialog.message()); dialog.accept(); });
+    await remove.click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("Lunch on Friday");
+    await expect(page.locator("#history-list")).not.toContainText("Invoice overdue");
+    expect(asked).toEqual(["Remove this entry from history?", "Remove this entry from history?"]);
+
+    const left = await page.evaluate(async () => (await window.PhishLensHistory.getHistory()).map((e) => e.subject));
+    expect(left).toEqual(["Lunch on Friday"]);
+    const removals = await page.evaluate(() => window.__sent.filter((m) => m.type === "phishlens.history.remove").length);
+    expect(removals).toBe(1);
+});

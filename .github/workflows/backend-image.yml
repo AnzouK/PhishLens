@@ -75,10 +75,26 @@ jobs:
           assert extension_backend._ATTACHMENTS_AVAILABLE, "attachment analysis did not load"
           assert extension_backend._REPUTATION_AVAILABLE, "reputation did not load"
           assert extension_backend._AUTH_HEADERS_AVAILABLE, "auth_headers did not load"
+          # What the backend switches off with a warning when a package or
+          # a system binary is missing. Each is installed by
+          # Dockerfile.cloud, so False here means the image lost a feature.
+          assert extension_backend._RATE_LIMIT_OK, "slowapi did not load: no rate limits"
+          import attachment_analysis
+          import ocr
+
+          assert attachment_analysis._PDFPLUMBER_OK, "pdfplumber did not load: no PDF analysis"
+          # ocr = Pillow and the tesseract binary, qr = OpenCV, pdf_render =
+          # pypdfium2. The language packs are not checked here.
+          assert all(ocr.capabilities().values()), ocr.capabilities()
+          # Imported only when such a file arrives (RAR, 7z) or by
+          # office_analysis (defusedxml).
+          for name in ("py7zr", "py7zr.io", "rarfile", "defusedxml.ElementTree"):
+              importlib.import_module(name)
           print("import check passed:", len(modules), "backend modules")
           PY
 
-      # Same build, taken from the cache, now pushed.
+      # Same build, taken from the cache, now pushed. The first build
+      # already wrote the cache, so this one only reads it.
       - uses: docker/build-push-action@v7
         with:
           context: backend
@@ -88,4 +104,3 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
