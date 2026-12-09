@@ -35,6 +35,7 @@ import base64
 import hmac
 import logging
 import os
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -86,6 +87,8 @@ from settings import (
     INNER_FILE_WORDING_THRESHOLD,
     MAX_ATTACHMENT_B64_CHARS,
     MAX_BODY_BYTES,
+    MAX_CONCURRENT_ATTACHMENT,
+    MAX_CONCURRENT_EXPLAIN,
     MAX_EMAIL_B64_CHARS,
     MAX_LINK_URLS,
     MAX_PAGE_TEXT_CHARS,
@@ -288,6 +291,36 @@ def _server_error(what: str) -> HTTPException:
 
 def _verdict_label(p: float) -> str:
     return "Phishing" if p >= 0.5 else "Safe"
+
+
+class _Slots:
+    """At most `limit` heavy requests of one kind at a time (0: no limit).
+
+    A request that finds no free slot is refused at once with 503 and
+    Retry-After, instead of queueing behind work that takes seconds. The
+    lock never blocks, so the async and the threaded routes can share it.
+    """
+
+    RETRY_AFTER_S = 5
+
+    def __init__(self, limit: int):
+        self._free = threading.BoundedSemaphore(limit) if limit > 0 else None
+
+    def take(self) -> None:
+        if self._free is not None and not self._free.acquire(blocking=False):
+            raise HTTPException(
+                503,
+                "The server is busy. Please try again in a few seconds.",
+                headers={"Retry-After": str(self.RETRY_AFTER_S)},
+            )
+
+    def release(self) -> None:
+        if self._free is not None:
+            self._free.release()
+
+
+_EXPLAIN_SLOTS = _Slots(MAX_CONCURRENT_EXPLAIN)
+_ATTACHMENT_SLOTS = _Slots(MAX_CONCURRENT_ATTACHMENT)
 
 
 # Requests
@@ -675,10 +708,14 @@ def explain(request: Request, req: AnalyseRequest):
     cached = _RESULT_CACHE.get(cache_key)
     if cached is not None:
         return cached
+    # Taken after the cache: an answer already computed costs nothing.
+    _EXPLAIN_SLOTS.take()
     try:
         result = {"features": text_model.explain(text)}
     except Exception as e:
         raise _server_error("Explanation") from e
+    finally:
+        _EXPLAIN_SLOTS.release()
     _RESULT_CACHE.set(cache_key, result)
     return result
 
@@ -1091,6 +1128,14 @@ def _score_attachment_text(text: str, urls: list[str]) -> tuple[float, float]:
 async def analyse_attachment(request: Request, req: AttachmentRequest):
     if not _ATTACHMENTS_AVAILABLE:
         raise HTTPException(501, "Attachment analysis is not available on this server.")
+    _ATTACHMENT_SLOTS.take()
+    try:
+        return await _analyse_attachment(req)
+    finally:
+        _ATTACHMENT_SLOTS.release()
+
+
+async def _analyse_attachment(req: AttachmentRequest) -> dict[str, Any]:
     try:
         # Parsing, OCR and decompression are CPU-bound, so use a worker thread.
         extracted = await run_in_threadpool(

@@ -1302,3 +1302,67 @@ class TestTypedHints:
         a = eb.AnalyseRequest(raw_text=TEXT, client_context={"origin": "gmail"})
         b = eb.AnalyseRequest(raw_text=TEXT, client_context={"origin": "gmail", "auto_scan": True})
         assert eb.make_key("analyse", a.model_dump()) == eb.make_key("analyse", b.model_dump())
+
+
+# One small instance: a few heavy requests at a time, the rest told to come back.
+class TestBusyServer:
+    HTML = {"content_b64": b64(b"<html><body>hello there</body></html>"), "filename": "a.html"}
+
+    def test_explain_over_the_limit_gets_503_with_retry_after(self, client, monkeypatch):
+        slots = eb._Slots(1)
+        monkeypatch.setattr(eb, "_EXPLAIN_SLOTS", slots)
+        monkeypatch.setattr(tm, "explain", lambda text: [{"token": "verify", "weight": 0.4}])
+        slots.take()  # an explanation is running
+        r = client.post("/explain", json={"raw_text": TEXT})
+        assert r.status_code == 503 and r.headers["retry-after"] == "5"
+        assert "busy" in r.json()["detail"]
+        slots.release()
+        r = client.post("/explain", json={"raw_text": TEXT})
+        assert r.status_code == 200 and r.json()["features"][0]["token"] == "verify"
+
+    def test_cached_explanation_is_served_even_when_busy(self, client, monkeypatch):
+        slots = eb._Slots(1)
+        monkeypatch.setattr(eb, "_EXPLAIN_SLOTS", slots)
+        monkeypatch.setattr(tm, "explain", lambda text: [])
+        assert client.post("/explain", json={"raw_text": TEXT}).status_code == 200
+        slots.take()
+        assert client.post("/explain", json={"raw_text": TEXT}).status_code == 200
+
+    def test_failed_explanation_frees_its_slot(self, client, monkeypatch):
+        monkeypatch.setattr(eb, "_EXPLAIN_SLOTS", eb._Slots(1))
+
+        def boom(text):
+            raise RuntimeError("model fell over")
+
+        monkeypatch.setattr(tm, "explain", boom)
+        assert client.post("/explain", json={"raw_text": TEXT}).status_code == 500
+        monkeypatch.setattr(tm, "explain", lambda text: [])
+        assert client.post("/explain", json={"raw_text": TEXT}).status_code == 200
+
+    def test_attachment_over_the_limit_gets_503_with_retry_after(self, client, monkeypatch):
+        slots = eb._Slots(2)
+        monkeypatch.setattr(eb, "_ATTACHMENT_SLOTS", slots)
+        slots.take()
+        assert client.post("/analyse_attachment", json=self.HTML).status_code == 200
+        slots.take()  # two analyses are running
+        r = client.post("/analyse_attachment", json=self.HTML)
+        assert r.status_code == 503 and r.headers["retry-after"] == "5"
+        slots.release()
+        assert client.post("/analyse_attachment", json=self.HTML).status_code == 200
+
+    def test_refused_attachment_frees_its_slot(self, client, monkeypatch):
+        monkeypatch.setattr(eb, "_ATTACHMENT_SLOTS", eb._Slots(1))
+        bad = {"content_b64": "not base64!", "filename": "a.pdf"}
+        assert client.post("/analyse_attachment", json=bad).status_code == 400
+        assert client.post("/analyse_attachment", json=self.HTML).status_code == 200
+
+    def test_zero_means_no_limit(self):
+        slots = eb._Slots(0)
+        for _ in range(50):
+            slots.take()
+        slots.release()
+
+    def test_default_limits(self):
+        import settings
+
+        assert settings.MAX_CONCURRENT_EXPLAIN == 2 and settings.MAX_CONCURRENT_ATTACHMENT == 2

@@ -80,6 +80,13 @@ RATE_LIMIT_ANALYSE = os.environ.get("RATE_LIMIT_ANALYSE", "30/minute")
 RATE_LIMIT_ATTACHMENT = os.environ.get("RATE_LIMIT_ATTACHMENT", "20/minute")
 RATE_LIMIT_EXPLAIN = os.environ.get("RATE_LIMIT_EXPLAIN", "15/minute")
 RATE_LIMIT_FEEDBACK = os.environ.get("RATE_LIMIT_FEEDBACK", "20/hour")
+# How many explanations (LIME: a hundred model runs each) and attachment
+# analyses (parsing, OCR, decompression) one process runs at a time. The
+# rate limits are per IP: these protect a single small instance from
+# several heavy requests at once, whoever sends them. A request over the
+# limit gets 503 with Retry-After at once. 0 removes the limit.
+MAX_CONCURRENT_EXPLAIN = int(os.environ.get("MAX_CONCURRENT_EXPLAIN", "2"))
+MAX_CONCURRENT_ATTACHMENT = int(os.environ.get("MAX_CONCURRENT_ATTACHMENT", "2"))
 
 # Where reports from the extension go (feedback.py). Empty disables them.
 FEEDBACK_DIR = os.environ.get("FEEDBACK_DIR", "")
