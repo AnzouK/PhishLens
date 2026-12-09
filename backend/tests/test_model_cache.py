@@ -605,3 +605,56 @@ def test_settings_read_the_environment(monkeypatch):
     finally:
         monkeypatch.undo()
         importlib.reload(settings)
+
+
+# Removing a copy that does not load
+def test_remove_renames_the_folder_before_deleting_it(tmp_path, monkeypatch):
+    folder = _fill(tmp_path / "local" / NAME)
+    seen = []
+
+    def rmtree(path, ignore_errors=False):
+        # What another process would see while the files go one by one.
+        seen.append((str(path), folder.exists()))
+        real_rmtree(path, ignore_errors=ignore_errors)
+
+    real_rmtree = model_cache.shutil.rmtree
+    monkeypatch.setattr(model_cache.shutil, "rmtree", rmtree)
+    model_cache.remove(folder)
+    [(deleted, model_still_there)] = seen
+    assert deleted != str(folder) and not model_still_there
+    assert deleted.startswith(str(folder.parent / f".{NAME}.")) and deleted.endswith(".removed")
+    assert list((tmp_path / "local").iterdir()) == []
+
+
+def test_remove_uses_a_new_name_each_time(tmp_path, monkeypatch):
+    names = []
+    real_replace = os.replace
+    monkeypatch.setattr(
+        model_cache.os, "replace", lambda a, b: names.append(str(b)) or real_replace(a, b)
+    )
+    for _ in range(2):
+        model_cache.remove(_fill(tmp_path / "local" / NAME))
+    assert len(set(names)) == 2
+
+
+def test_remove_takes_a_file_too(tmp_path):
+    f = tmp_path / "url_agent.skops"
+    f.write_bytes(b"x")
+    model_cache.remove(f)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_remove_without_a_rename_deletes_in_place(tmp_path, monkeypatch):
+    folder = _fill(tmp_path / "local" / NAME)
+
+    def no_rename(a, b):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(model_cache.os, "replace", no_rename)
+    model_cache.remove(folder)
+    assert not folder.exists()
+
+
+def test_remove_of_nothing_is_quiet(tmp_path):
+    model_cache.remove(tmp_path / "absent")
+    assert list(tmp_path.iterdir()) == []

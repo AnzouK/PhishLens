@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import stat
 import time
 from pathlib import Path
@@ -325,7 +324,7 @@ def load() -> None:
             model_dir,
         )
         _FROM_CACHE.discard(model_dir)
-        shutil.rmtree(model_dir, ignore_errors=True)
+        model_cache.remove(model_dir)
         model_dir = ensure_model_available(cache_dir=None)
         tok, model, meta = _load_from(model_dir, device, dtype)
         from_cache = False

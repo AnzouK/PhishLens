@@ -23,6 +23,7 @@ import os
 import shutil
 import stat
 import tempfile
+import uuid
 from pathlib import Path
 from typing import BinaryIO
 
@@ -146,3 +147,28 @@ def copy_tree(src: Path, dst: Path) -> tuple[int, int]:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return len(files), sum(size for _, size in files)
+
+
+def remove(path: Path) -> None:
+    """Remove a local copy (a folder or a file) that does not load.
+
+    It is first renamed to a unique name next to it, which is one step
+    for everyone else, and deleted under that name. Deleting a model
+    folder in place takes a while, and another process starting at that
+    moment could find it half empty: this way it sees the whole folder
+    or none. Nothing is raised: what cannot be removed is left there and
+    the caller's download says what is wrong.
+    """
+    aside = path.with_name(f".{path.name}.{uuid.uuid4().hex}.removed")
+    try:
+        os.replace(path, aside)
+    except OSError:
+        # No rename possible (a read-only parent, say): as before.
+        aside = path
+    if aside.is_dir() and not aside.is_symlink():
+        shutil.rmtree(aside, ignore_errors=True)
+    else:
+        try:
+            aside.unlink(missing_ok=True)
+        except OSError:
+            pass

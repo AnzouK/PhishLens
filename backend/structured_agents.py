@@ -151,7 +151,7 @@ def _init_agent(stem: str, env_var: str, factory):
                 e,
             )
             _FROM_CACHE.discard(path)
-            path.unlink(missing_ok=True)
+            model_cache.remove(path)
             path = _hf_fetch(f"{stem}.skops")
             if not path:
                 return None

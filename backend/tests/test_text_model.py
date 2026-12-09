@@ -247,12 +247,37 @@ def test_damaged_copy_from_the_cache_is_replaced_by_a_download(cache_start, capl
     assert hub.calls == [str(target)] and "does not load" in caplog.text
     assert (target / "model.safetensors").read_bytes() == b"good"
     assert text_model.STATE["lime"] == "explainer" and not text_model._FROM_CACHE
+    # downloaded in the end, and nothing of the removed copy is left
+    assert text_model.STATE["from_cache"] is False
+    assert [p.name for p in hub.local.iterdir()] == [hub.name]
+
+
+def test_damaged_copy_is_moved_aside_before_it_is_deleted(cache_start, monkeypatch):
+    """Another process starting meanwhile sees the whole folder or none."""
+    import model_cache
+
+    hub = cache_start
+    target = hub.local / hub.name
+    _checkpoint(hub.cache / hub.name, b"bad!")
+    deleted = []
+    real_rmtree = model_cache.shutil.rmtree
+
+    def rmtree(path, ignore_errors=False):
+        deleted.append((Path(path), target.exists()))
+        real_rmtree(path, ignore_errors=ignore_errors)
+
+    monkeypatch.setattr(model_cache.shutil, "rmtree", rmtree)
+    text_model.load()
+    [(path, target_there)] = deleted
+    assert path != target and path.parent == target.parent and not target_there
+    assert (target / "model.safetensors").read_bytes() == b"good"
 
 
 def test_good_copy_from_the_cache_loads_without_the_hub(cache_start):
     _checkpoint(cache_start.cache / cache_start.name, b"good")
     text_model.load()
     assert cache_start.calls == [] and text_model.STATE["device"] == "cpu"
+    assert text_model.STATE["from_cache"] is True
     # loaded: the folder is an ordinary local model from now on
     assert not text_model._FROM_CACHE
 

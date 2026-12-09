@@ -107,6 +107,8 @@ def test_damaged_agent_from_the_cache_is_replaced_by_the_hub(damaged_cache, monk
     assert "does not load" in caplog.text and not sa._FROM_CACHE
     local = damaged_cache / "agents" / "owner--agents@0123456789ab" / "url_agent.skops"
     assert not local.exists()
+    # moved aside first, then deleted: no leftover under another name
+    assert list(local.parent.iterdir()) == []
 
 
 def test_damaged_agent_everywhere_leaves_the_rules(damaged_cache, monkeypatch, caplog):
