@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+import model_cache
 from language import FUNCTION_WORDS
 from settings import (
     CLASS_NAMES,
@@ -39,6 +41,7 @@ from settings import (
     LIME_MAX_CHARS,
     LIME_NUM_SAMPLES,
     MAX_LEN,
+    MODEL_CACHE_DIR,
     MODEL_DIR,
     MODEL_DTYPE,
 )
@@ -69,8 +72,41 @@ def _complete(path: Path) -> bool:
     return path.is_dir() and must_have.issubset({p.name for p in path.iterdir()})
 
 
+def _copy_from_cache(cache_dir: Path, name: str, target: Path) -> bool:
+    """Copy the model folder cache_dir/name to target (model_cache.py).
+    False, with a warning, when the cache has no complete copy or the
+    copy fails: the caller then downloads the model, unless another
+    process has put it in place meanwhile."""
+    try:
+        if not model_cache.single_component(name):
+            raise OSError(f"{name!r} is not a folder name")
+        src = cache_dir / name
+        if not _complete(src) or not any(
+            p.suffix in (".safetensors", ".bin") and p.is_file() for p in src.iterdir()
+        ):
+            raise OSError("no complete copy there (configuration, tokenizer and weights)")
+        start = time.monotonic()
+        files, size = model_cache.copy_tree(src, target)
+    except Exception as e:
+        logger.warning("Model cache %s not used for %s (%s).", cache_dir, name, e)
+        return _complete(target)
+    logger.info(
+        "Text model copied from the cache %s into %s (%d files, %d bytes, %.1f s).",
+        src,
+        target,
+        files,
+        size,
+        time.monotonic() - start,
+    )
+    return _complete(target)
+
+
 def ensure_model_available(
-    model_dir: Path = MODEL_DIR, repo: str = HF_MODEL_REPO, revision: str | None = HF_MODEL_REVISION
+    model_dir: Path = MODEL_DIR,
+    repo: str = HF_MODEL_REPO,
+    revision: str | None = HF_MODEL_REVISION,
+    *,
+    cache_dir: Path | None = MODEL_CACHE_DIR,
 ) -> Path:
     """Directory of the text model to load.
 
@@ -80,14 +116,21 @@ def ensure_model_available(
     (<owner>--<name>@<sha>). A checkpoint placed directly in model_dir
     (the layout of earlier versions, and of a local Docker setup) is used
     for the original v1 repository only.
+
+    When that subfolder is missing and cache_dir (MODEL_CACHE_DIR) holds
+    it, it is copied from there; otherwise, or if the copy fails, it is
+    downloaded from Hugging Face.
     """
-    target = model_dir / (repo.replace("/", "--") + (f"@{revision[:12]}" if revision else ""))
+    name = model_cache.folder_name(repo, revision)
+    target = model_dir / name
     if not revision:
         logger.warning("HF_MODEL_REVISION is not set: the latest commit of %s is used.", repo)
     if _complete(target):
         return target
     if repo == LEGACY_REPO and _complete(model_dir):
         return model_dir
+    if cache_dir is not None and _copy_from_cache(cache_dir, name, target):
+        return target
     logger.info("No local copy of %s: downloading it into %s.", repo, target)
     try:
         from huggingface_hub import snapshot_download

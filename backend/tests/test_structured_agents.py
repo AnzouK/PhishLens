@@ -39,6 +39,24 @@ def test_local_skops_files_are_loaded(tmp_path, monkeypatch, no_hub):
     assert sa.url_model_ready() and sa.metadata_model_ready()
 
 
+def test_agents_load_from_the_cache_without_the_hub(tmp_path, monkeypatch, no_hub):
+    folder = tmp_path / "cache" / "owner--agents@0123456789ab"
+    folder.mkdir(parents=True)
+    _write_agent(folder / "url_agent.skops")
+    _write_agent(folder / "metadata_agent.skops")
+    monkeypatch.setattr(sa, "_hf_fetch", lambda filename: pytest.fail("Hugging Face asked"))
+    monkeypatch.setattr(sa, "AGENTS_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(sa, "AGENTS_DIR", tmp_path / "agents")
+    monkeypatch.setattr(sa, "HF_AGENTS_REPO", "owner/agents")
+    monkeypatch.setattr(sa, "HF_AGENTS_REVISION", "0123456789abcdef0123456789abcdef01234567")
+    monkeypatch.delenv("URL_AGENT_PATH", raising=False)
+    monkeypatch.delenv("METADATA_AGENT_PATH", raising=False)
+    sa.load()
+    assert sa.url_model_ready() and sa.metadata_model_ready()
+    local = tmp_path / "agents" / "owner--agents@0123456789ab"
+    assert sorted(p.name for p in local.iterdir()) == ["metadata_agent.skops", "url_agent.skops"]
+
+
 def test_nothing_published_leaves_the_rules(monkeypatch, no_hub):
     monkeypatch.delenv("URL_AGENT_PATH", raising=False)
     monkeypatch.delenv("METADATA_AGENT_PATH", raising=False)
