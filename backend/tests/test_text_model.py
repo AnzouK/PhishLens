@@ -41,6 +41,7 @@ def _softmax(t, dim=-1):
 def fake_torch(monkeypatch):
     torch = types.ModuleType("torch")
     torch.no_grad = contextlib.nullcontext
+    torch.inference_mode = contextlib.nullcontext
     torch.float16, torch.float32 = "float16", "float32"
     torch.cuda = types.SimpleNamespace(is_available=lambda: False)
     torch.backends = types.SimpleNamespace()
@@ -108,6 +109,27 @@ def test_predict_returns_two_probabilities_per_text(loaded):
     p = text_model.predict_proba_batch(["short", "a much longer text here"])
     assert p.shape == (2, 2) and np.allclose(p.sum(axis=1), 1.0)
     assert p[1, 1] > p[0, 1]
+
+
+def test_the_model_runs_in_inference_mode(loaded, fake_torch, monkeypatch):
+    events = []
+
+    @contextlib.contextmanager
+    def inference_mode():
+        events.append("enter")
+        yield
+        events.append("exit")
+
+    def no_grad():
+        raise AssertionError("no_grad is no longer used")
+
+    monkeypatch.setattr(fake_torch, "inference_mode", inference_mode)
+    monkeypatch.setattr(fake_torch, "no_grad", no_grad)
+    model = loaded["model"]
+    monkeypatch.setitem(loaded, "model", lambda **kw: events.append("run") or model(**kw))
+    p = text_model.predict_proba_batch(["hello there"])
+    assert events == ["enter", "run", "exit"]
+    assert isinstance(p, np.ndarray) and p.shape == (1, 2)
 
 
 def test_text_agent_is_a_float_and_handles_empty_text(loaded):
@@ -236,6 +258,21 @@ def cache_start(tmp_path, fake_torch, monkeypatch):
     monkeypatch.setattr(ensure, "__defaults__", (hub.local, repo, sha))
     monkeypatch.setattr(ensure, "__kwdefaults__", {"cache_dir": hub.cache})
     return hub
+
+
+def test_the_thread_count_is_only_set_when_asked(cache_start, fake_torch, monkeypatch):
+    """TORCH_NUM_THREADS=0, the default: PyTorch keeps its own choice (the
+    fake torch has no set_num_threads, and every other test loads so)."""
+    asked = []
+    assert text_model.TORCH_NUM_THREADS == 0
+    assert not hasattr(fake_torch, "set_num_threads")
+    text_model.load()
+    fake_torch.set_num_threads = asked.append
+    text_model.load()
+    assert asked == []
+    monkeypatch.setattr(text_model, "TORCH_NUM_THREADS", 2)
+    text_model.load()
+    assert asked == [2]
 
 
 def test_damaged_copy_from_the_cache_is_replaced_by_a_download(cache_start, caplog):

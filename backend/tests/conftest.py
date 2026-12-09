@@ -72,6 +72,7 @@ def _placeholders() -> dict[str, types.ModuleType]:
             float16="float16",
             float32="float32",
             no_grad=contextlib.nullcontext,
+            inference_mode=contextlib.nullcontext,
             cuda=types.SimpleNamespace(is_available=lambda: False),
             backends=types.SimpleNamespace(),
         )

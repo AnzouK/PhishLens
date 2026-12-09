@@ -36,6 +36,10 @@ _cache_dir = os.environ.get("MODEL_CACHE_DIR", "").strip()
 MODEL_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
 # float32 by default because it is faster than float16 on most CPUs.
 MODEL_DTYPE = os.environ.get("MODEL_DTYPE", "float32")
+# Threads PyTorch uses for one model run. 0 leaves PyTorch's own choice,
+# which is the number of cores of the machine, even in a container that
+# is only given a share of them.
+TORCH_NUM_THREADS = int(os.environ.get("TORCH_NUM_THREADS", "0"))
 MAX_LEN = 256  # tokens, same as in training
 CLASS_NAMES = ["Safe", "Phishing"]
 # LIME forward passes per explanation. 100 gives the same top words as

@@ -47,6 +47,7 @@ from settings import (
     MODEL_CACHE_DIR,
     MODEL_DIR,
     MODEL_DTYPE,
+    TORCH_NUM_THREADS,
 )
 from text_normalize import normalize_text
 from unicode_text import collapse_invisible, without_invisible
@@ -307,6 +308,11 @@ def load() -> None:
     import torch
     from lime.lime_text import LimeTextExplainer
 
+    if TORCH_NUM_THREADS > 0:
+        # PyTorch sizes its pool from the cores of the machine, not from
+        # the CPU share a container is given (docs/operations.md).
+        torch.set_num_threads(TORCH_NUM_THREADS)
+        logger.info("PyTorch uses %d threads per model run (TORCH_NUM_THREADS).", TORCH_NUM_THREADS)
     model_dir = ensure_model_available()
     device = _pick_device()
     dtype = torch.float16 if MODEL_DTYPE == "float16" else torch.float32
@@ -388,9 +394,12 @@ def _proba(tok, model, device: str, meta: dict[str, Any], texts: list[str]) -> n
     )
     inputs.pop("token_type_ids", None)
     inputs = {k: v.to(device) for k, v in inputs.items()}
-    with torch.no_grad():
+    # inference_mode, not no_grad: it also skips the bookkeeping autograd
+    # keeps on every tensor (version counters, view tracking), which this
+    # code never needs. The result leaves the block as a NumPy array.
+    with torch.inference_mode():
         logits = model(**inputs).logits
-    return F.softmax(logits / meta["temperature"], dim=-1).cpu().numpy()
+        return F.softmax(logits / meta["temperature"], dim=-1).cpu().numpy()
 
 
 def text_agent(body: str) -> float:
