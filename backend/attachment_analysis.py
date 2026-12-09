@@ -226,9 +226,32 @@ def _pdf_scan_markers(raw: bytes) -> list[str]:
     return flags
 
 
-def _pdf_text_layer(raw: bytes) -> tuple[list[str], int, int]:
-    """Read text from the first pages and return (chunks, pages read, page count)."""
+def _page_links(page, links: list[str]) -> None:
+    """Add the link annotations of one page, as the PDF parser sees them.
+
+    The parser decodes compressed object streams (/ObjStm), which the raw
+    byte search of _add_uri_annotations cannot read.
+    """
+    for link in page.hyperlinks:
+        if len(links) >= MAX_EXTRACTED_URLS:
+            return
+        uri = link.get("uri") if isinstance(link, dict) else None
+        if isinstance(uri, bytes):
+            uri = uri.decode("latin-1", errors="ignore")
+        if not isinstance(uri, str):
+            continue
+        u = absolute_http(uri[:2048].strip())
+        if u and u not in links:
+            links.append(u)
+
+
+def _pdf_text_layer(raw: bytes) -> tuple[list[str], int, int, list[str]]:
+    """Read text and links from the first pages.
+
+    Returns (chunks, pages read, page count, link annotations).
+    """
     text_chunks: list[str] = []
+    links: list[str] = []
     pages_read = 0
     with pdfplumber.open(io.BytesIO(raw)) as pdf:
         page_count = len(pdf.pages)
@@ -240,11 +263,16 @@ def _pdf_text_layer(raw: bytes) -> tuple[list[str], int, int]:
                 if t:
                     text_chunks.append(t)
                 pages_read = i + 1
-                if sum(len(c) for c in text_chunks) >= MAX_EXTRACTED_TEXT:
-                    break
             except Exception:
                 continue
-    return text_chunks, pages_read, page_count
+            # A broken annotation must not cost the text of the page.
+            try:
+                _page_links(page, links)
+            except Exception:
+                pass
+            if sum(len(c) for c in text_chunks) >= MAX_EXTRACTED_TEXT:
+                break
+    return text_chunks, pages_read, page_count, links
 
 
 def _add_new(urls: list[str], more: list[str]) -> None:
@@ -255,6 +283,10 @@ def _add_new(urls: list[str], more: list[str]) -> None:
 
 def _add_uri_annotations(raw: bytes, urls: list[str]) -> None:
     """Add link annotations that the text layer misses, such as a button with no visible URL.
+
+    This complements the links read by the parser (_page_links): the byte
+    search also covers pages past the page limit and files the parser only
+    half understands, but it cannot see inside compressed object streams.
 
     The regex caps the body at 2048 bytes. CodeQL flagged the uncapped
     version because a long /URI( with no closing paren made it quadratic.
@@ -279,7 +311,7 @@ def analyse_pdf(raw: bytes, filename: str) -> dict[str, Any]:
     markers = _pdf_scan_markers(raw)
 
     try:
-        text_chunks, pages_read, page_count = _pdf_text_layer(raw)
+        text_chunks, pages_read, page_count, links = _pdf_text_layer(raw)
     except Exception as e:
         if b"/Encrypt" in raw:
             # Attackers encrypt the PDF and put the password in the email
@@ -302,6 +334,10 @@ def analyse_pdf(raw: bytes, filename: str) -> dict[str, Any]:
     text = without_invisible("\n".join(text_chunks))[:MAX_EXTRACTED_TEXT]
 
     urls = extract_urls(text)
+    _add_new(urls, links)
+    if links and "contains_link_annotation" not in markers:
+        # The byte search for /URI misses it in a compressed object stream.
+        markers.append("contains_link_annotation")
     if len(urls) < MAX_EXTRACTED_URLS:
         _add_uri_annotations(raw, urls)
 
