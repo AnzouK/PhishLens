@@ -40,6 +40,45 @@ jobs:
             type=sha,format=short
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' }}
 
+      # Built into the runner's Docker first, so the image can be tried
+      # before anything is published.
+      - uses: docker/build-push-action@v7
+        with:
+          context: backend
+          file: backend/Dockerfile.cloud
+          platforms: linux/amd64
+          load: true
+          tags: phishlens-backend:check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The test job stubs torch and transformers, so only this step sees
+      # the real packages together: a dependency that installs but does
+      # not import, or a module missing from the image, stops the release
+      # here. No network, no model download, no secret.
+      - name: Import check in the built image
+        run: |
+          docker run --rm -i --network none -e HF_HUB_OFFLINE=1 phishlens-backend:check python - <<'PY'
+          import importlib
+          import pathlib
+
+          for name in ("torch", "transformers", "lime.lime_text", "skops.io", "sklearn.ensemble", "fastapi"):
+              importlib.import_module(name)
+          # Every module of the backend, the optional ones included: the
+          # API would start without them and only log a warning.
+          modules = sorted(p.stem for p in pathlib.Path(".").glob("*.py"))
+          assert "extension_backend" in modules and "text_model" in modules, modules
+          for name in modules:
+              importlib.import_module(name)
+          import extension_backend
+
+          assert extension_backend._ATTACHMENTS_AVAILABLE, "attachment analysis did not load"
+          assert extension_backend._REPUTATION_AVAILABLE, "reputation did not load"
+          assert extension_backend._AUTH_HEADERS_AVAILABLE, "auth_headers did not load"
+          print("import check passed:", len(modules), "backend modules")
+          PY
+
+      # Same build, taken from the cache, now pushed.
       - uses: docker/build-push-action@v7
         with:
           context: backend
