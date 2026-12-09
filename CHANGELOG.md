@@ -25,6 +25,23 @@ backend share one version number.
   secret shared with the reverse proxy can be changed without downtime.
 - `URLHAUS_MAX_PER_SCAN` (20 by default): the links of one scan looked
   up in URLhaus.
+- `GSB_CLIENT_HOURLY` (150 by default, `0` for none): the links one
+  client address may send to Google Safe Browsing per hour, so that one
+  client cannot spend the daily quota every user shares. Past it, that
+  client's links are still checked by the other sources, are not kept
+  in the cache as clean, and are counted in `/reputation/stats`
+  (`gsb.client_budget`).
+- `ANALYSIS_LOG=1` writes one JSON line per analysis to the server log:
+  endpoint, verdict, trust path, source of the sender checks, what
+  forced the verdict, cached or not, duration, and whether the text
+  model came from the model cache. Never any text, subject, sender,
+  domain, link, address or file name. It is off by default, and off on
+  PhishLens Cloud, whose privacy policy does not list verdicts among
+  what the logs hold.
+- Releases: the server image is started once before it is published,
+  with no network, to import PyTorch, Transformers, skops, scikit-learn,
+  FastAPI and every backend module. An image that builds but cannot
+  import them is no longer pushed.
 
 ### Changed
 - `/health` answers `"status": "starting"` until the text model is
@@ -53,8 +70,24 @@ backend share one version number.
 - The one-time tool that converts old agent files to skops moved from
   `backend/` to `scripts/convert_agents_to_skops.py`, and is no longer
   in the server image.
+- A copy from the model cache that does not load is first renamed,
+  then deleted, before the download: another server process starting at
+  that moment finds the whole folder or none, never half of it.
+- The website's form builds its results (counters, verdict, meters,
+  tags, explanation words, errors) as page elements instead of HTML
+  text, as the extension does. Nothing changes on screen.
+
+### Deprecated
+- `AGENTS_ALLOW_PICKLE`: loading the old pickle (joblib) agent files
+  will be removed in the next major version. The setting still works;
+  while it is on, the server logs a warning at every start. Convert the
+  files with `scripts/convert_agents_to_skops.py`.
 
 ### Fixed
+- The extension's background worker answered a message whose type was
+  the name of a built-in such as `constructor`. Only its own message
+  types are answered now. Such a message could only come from the
+  extension itself.
 - PDF: a link attached to a button or an image was missed when the PDF
   stores its objects compressed, as most recent PDFs do. Such links are
   now read, checked against threat intel and counted like the others.

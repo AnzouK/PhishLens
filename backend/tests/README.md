@@ -11,9 +11,10 @@ The files fall into five groups:
 
 - **Endpoints and requests** (`test_extension_backend.py`,
   `test_middleware.py`, `test_proxy_secret.py`, `test_result_cache.py`,
-  `test_feedback.py`, `test_metadata_model_off.py`): the API as a client
-  sees it, with its limits, errors, typed hints, rate limits, proxy
-  secret, caches and the trust paths.
+  `test_feedback.py`, `test_metadata_model_off.py`,
+  `test_analysis_log.py`): the API as a client sees it, with its limits,
+  errors, typed hints, rate limits, proxy secret, caches, the trust
+  paths and the optional analysis log.
 - **Scoring** (`test_fusion.py`, `test_auth_headers.py`,
   `test_feature_extraction.py`, `test_impersonation_and_links.py`,
   `test_signed_mailers.py`, `test_language.py`, `test_text_normalize.py`,
@@ -51,6 +52,8 @@ pytest -q --cov=. --cov-config=.coveragerc
 ```
 
 The extension has its own tests at the repository root.
-`node --test tests/extension/*.test.js` covers the library code with no
-dependencies, and `npx playwright test --config tests/ui/playwright.config.js`
-covers the popup.
+`node --test tests/extension/*.test.js` covers the library code, the
+background worker, the mail-page scripts and the website's form with no
+dependencies (a small fake DOM, `tests/extension/fake_dom.js`), and
+`npx playwright test --config tests/ui/playwright.config.js` covers the
+popup.
