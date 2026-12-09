@@ -112,15 +112,27 @@ class Cache:
     and purge_if_due() from their own threads. The lock is reentrant
     because a write can trigger a purge and a read can re-create the table
     while holding it.
+
+    One connection is kept open and used under that lock, from whichever
+    thread holds it. Opening one per call cost more than the query
+    itself. It is closed and opened again when a call fails or when the
+    file is no longer the one it was opened on (deleted, replaced), so a
+    call still starts from a working connection, as when each opened
+    its own.
     """
 
     PURGE_EVERY_SEC = 3600
+    # URLs per SELECT ... IN (...). SQLite refuses a statement with more
+    # than 999 variables in its older builds.
+    MANY_AT_ONCE = 500
 
     def __init__(self, path: str):
         self.path = path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._last_purge = 0.0
+        self._db: sqlite3.Connection | None = None
+        self._db_file: tuple[int, int] | None = None
         self._init_db()
 
     # An existing file is rebuilt once to switch on auto_vacuum only below
@@ -152,86 +164,173 @@ class Cache:
         except (sqlite3.Error, OSError):
             pass
 
+    def _file_id(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def _connection(self) -> sqlite3.Connection:
+        """The kept connection, opened if needed. The caller holds the lock."""
+        if self._db is not None and self._file_id() != self._db_file:
+            # The file was deleted or replaced: the open connection would
+            # go on writing to the old one.
+            self._close_locked()
+        if self._db is None:
+            # Used from several threads, one at a time (self._lock).
+            self._db = sqlite3.connect(self.path, check_same_thread=False)
+            self._db_file = self._file_id()
+        return self._db
+
+    def _close_locked(self) -> None:
+        db, self._db = self._db, None
+        try:
+            if db is not None:
+                db.close()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        """Close the kept connection. A later call opens a new one."""
+        with self._lock:
+            self._close_locked()
+
+    def _run(self, work):
+        """Run work(db) as one transaction on the kept connection.
+
+        The caller holds the lock. After an error the connection is
+        closed, and the work is tried once more on a new one unless the
+        table is missing, which the callers repair themselves.
+        """
+        for last in (False, True):
+            try:
+                with self._connection() as db:
+                    return work(db)
+            except sqlite3.Error as e:
+                self._close_locked()
+                if last or "no such table" in str(e).lower():
+                    raise
+
     def _init_db(self):
-        self._enable_auto_vacuum()
-        with sqlite3.connect(self.path) as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS reputation_cache (
-                    url        TEXT PRIMARY KEY,
-                    verdict    TEXT NOT NULL,
-                    stored_at  INTEGER NOT NULL
-                )
-            """)
-            db.execute("""
-                CREATE INDEX IF NOT EXISTS idx_stored_at
-                    ON reputation_cache(stored_at)
-            """)
+        with self._lock:
+            self._close_locked()
+            self._enable_auto_vacuum()
+            with self._connection() as db:
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS reputation_cache (
+                        url        TEXT PRIMARY KEY,
+                        verdict    TEXT NOT NULL,
+                        stored_at  INTEGER NOT NULL
+                    )
+                """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_stored_at
+                        ON reputation_cache(stored_at)
+                """)
 
     async def get(self, url: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._get_sync, url)
 
     def _get_sync(self, url: str) -> dict[str, Any] | None:
         with self._lock:
-            return self._get_locked(url)
+            return self._get_many_locked([url]).get(url)
 
-    def _get_locked(self, url: str) -> dict[str, Any] | None:
+    async def get_many(self, urls: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Return {url: verdict} for the URLs the cache holds, in one
+        thread hop instead of one per URL."""
+        return await asyncio.to_thread(self._get_many_sync, list(urls))
+
+    def _get_many_sync(self, urls: list[str]) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return self._get_many_locked(urls)
+
+    def _get_many_locked(self, urls: list[str]) -> dict[str, dict[str, Any]]:
         cutoff = int(time.time()) - CACHE_TTL_SEC
+        wanted = list(dict.fromkeys(urls))
+
+        def read(db) -> list[tuple[str, str, int]]:
+            rows = []
+            for i in range(0, len(wanted), self.MANY_AT_ONCE):
+                chunk = wanted[i : i + self.MANY_AT_ONCE]
+                rows += db.execute(
+                    "SELECT url, verdict, stored_at FROM reputation_cache "
+                    f"WHERE stored_at > ? AND url IN ({','.join('?' * len(chunk))})",
+                    (cutoff, *chunk),
+                ).fetchall()
+            return rows
+
         try:
-            with sqlite3.connect(self.path) as db:
-                row = db.execute(
-                    "SELECT verdict, stored_at FROM reputation_cache "
-                    "WHERE url = ? AND stored_at > ?",
-                    (url, cutoff),
-                ).fetchone()
+            rows = self._run(read)
         except sqlite3.OperationalError as e:
             # The file was deleted, corrupted or remounted after startup.
             # Re-create the schema and count a miss.
             if "no such table" in str(e).lower():
                 self._init_db()
-                return None
+                return {}
             raise
-        if not row:
-            return None
-        try:
-            v = json.loads(row[0])
-            v["cached"] = True
-            v["cached_age_sec"] = int(time.time()) - row[1]
-            return v
-        except json.JSONDecodeError:
-            return None
+        now = int(time.time())
+        found: dict[str, dict[str, Any]] = {}
+        for url, verdict, stored_at in rows:
+            try:
+                v = json.loads(verdict)
+                v["cached"] = True
+                v["cached_age_sec"] = now - stored_at
+                found[url] = v
+            except json.JSONDecodeError:
+                continue
+        return found
 
     async def put(self, url: str, verdict: dict[str, Any]):
         await asyncio.to_thread(self._put_sync, url, verdict)
 
     def _put_sync(self, url: str, verdict: dict[str, Any]):
         with self._lock:
-            self._put_locked(url, verdict)
+            self._put_many_locked([(url, verdict)])
 
-    def _put_locked(self, url: str, verdict: dict[str, Any]):
+    async def put_many(self, items: Iterable[tuple[str, dict[str, Any]]]):
+        """Store several (url, verdict) pairs in one transaction and one
+        thread hop."""
+        items = list(items)
+        if items:
+            await asyncio.to_thread(self._put_many_sync, items)
+
+    def _put_many_sync(self, items: list[tuple[str, dict[str, Any]]]):
+        with self._lock:
+            self._put_many_locked(items)
+
+    def _put_many_locked(self, items: list[tuple[str, dict[str, Any]]]):
+        now = int(time.time())
         # Drop the cached markers so a re-stored verdict does not keep them.
-        v = {
-            k: val
-            for k, val in verdict.items()
-            if k not in ("cached", "cached_age_sec", "gsb_skipped")
-        }
+        rows = [
+            (
+                url,
+                json.dumps(
+                    {
+                        k: val
+                        for k, val in verdict.items()
+                        if k not in ("cached", "cached_age_sec", "gsb_skipped")
+                    }
+                ),
+                now,
+            )
+            for url, verdict in items
+        ]
+
+        def write(db) -> None:
+            db.executemany(
+                "INSERT OR REPLACE INTO reputation_cache(url, verdict, stored_at) VALUES (?, ?, ?)",
+                rows,
+            )
+
         try:
-            with sqlite3.connect(self.path) as db:
-                db.execute(
-                    "INSERT OR REPLACE INTO reputation_cache(url, verdict, stored_at) "
-                    "VALUES (?, ?, ?)",
-                    (url, json.dumps(v), int(time.time())),
-                )
+            self._run(write)
         except sqlite3.OperationalError as e:
             if "no such table" in str(e).lower():
                 # Re-create the schema and retry once. If that fails too, the
                 # filesystem is broken and we let it raise.
                 self._init_db()
-                with sqlite3.connect(self.path) as db:
-                    db.execute(
-                        "INSERT OR REPLACE INTO reputation_cache(url, verdict, stored_at) "
-                        "VALUES (?, ?, ?)",
-                        (url, json.dumps(v), int(time.time())),
-                    )
+                self._run(write)
             else:
                 raise
         self.purge_if_due()
@@ -251,25 +350,28 @@ class Cache:
     def _purge_locked(self):
         self._last_purge = time.time()
         cutoff = int(time.time()) - CACHE_TTL_SEC
-        try:
-            with sqlite3.connect(self.path) as db:
-                deleted = db.execute(
-                    "DELETE FROM reputation_cache WHERE stored_at <= ?", (cutoff,)
+
+        def purge(db) -> None:
+            deleted = db.execute(
+                "DELETE FROM reputation_cache WHERE stored_at <= ?", (cutoff,)
+            ).rowcount
+            if CACHE_MAX_ROWS > 0:
+                # Over the limit, the oldest rows go first.
+                deleted += db.execute(
+                    "DELETE FROM reputation_cache WHERE url IN ("
+                    "SELECT url FROM reputation_cache "
+                    "ORDER BY stored_at DESC, url LIMIT -1 OFFSET ?)",
+                    (CACHE_MAX_ROWS,),
                 ).rowcount
-                if CACHE_MAX_ROWS > 0:
-                    # Over the limit, the oldest rows go first.
-                    deleted += db.execute(
-                        "DELETE FROM reputation_cache WHERE url IN ("
-                        "SELECT url FROM reputation_cache "
-                        "ORDER BY stored_at DESC, url LIMIT -1 OFFSET ?)",
-                        (CACHE_MAX_ROWS,),
-                    ).rowcount
-                if deleted > 0:
-                    # Hand the freed pages back to the disk (a no-op when
-                    # the file was not opened with auto_vacuum). The pages
-                    # are only free once the deletes are committed.
-                    db.commit()
-                    db.execute("PRAGMA incremental_vacuum").fetchall()
+            if deleted > 0:
+                # Hand the freed pages back to the disk (a no-op when
+                # the file was not opened with auto_vacuum). The pages
+                # are only free once the deletes are committed.
+                db.commit()
+                db.execute("PRAGMA incremental_vacuum").fetchall()
+
+        try:
+            self._run(purge)
         except sqlite3.OperationalError as e:
             if "no such table" in str(e).lower():
                 self._init_db()  # nothing to purge; later writes need the table
@@ -280,8 +382,9 @@ class Cache:
         with self._lock:
             self.purge_if_due()
             try:
-                with sqlite3.connect(self.path) as db:
-                    total = db.execute("SELECT COUNT(*) FROM reputation_cache").fetchone()[0]
+                total = self._run(
+                    lambda db: db.execute("SELECT COUNT(*) FROM reputation_cache").fetchall()
+                )[0][0]
             except sqlite3.OperationalError as e:
                 if "no such table" in str(e).lower():
                     self._init_db()
@@ -871,6 +974,7 @@ class ReputationEngine:
             await self.gsb.close()
         if self.urlhaus:
             await self.urlhaus.close()
+        self.cache.close()
 
     def _normalize(self, url: str) -> str:
         url = url.strip()
@@ -884,8 +988,9 @@ class ReputationEngine:
     async def _from_cache(self, norm: list[str], verdicts: dict[str, UrlVerdict]) -> list[str]:
         """Fill `verdicts` from the cache and return the URLs it missed."""
         uncached: list[str] = []
+        found = await self.cache.get_many(norm)
         for u in norm:
-            cached = await self.cache.get(u)
+            cached = found.get(u)
             if cached is None:
                 uncached.append(u)
                 self._misses += 1
@@ -1037,11 +1142,13 @@ class ReputationEngine:
         # checked the URL. Otherwise an attacker could burn the quota with
         # junk links, then send a phishing link and have it cached as
         # clean for a day. The same goes for a URL past the URLhaus limit.
+        keep: list[tuple[str, dict[str, Any]]] = []
         for u in uncached:
             gsb_done = not self.gsb or u in gsb_checked
             urlhaus_done = not self.urlhaus or u in urlhaus_asked
             if verdicts[u].malicious or (gsb_done and urlhaus_done):
-                await self.cache.put(u, verdicts[u].to_dict())
+                keep.append((u, verdicts[u].to_dict()))
+        await self.cache.put_many(keep)
 
         return [verdicts[u].to_dict() for u in norm]
 

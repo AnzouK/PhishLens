@@ -277,6 +277,143 @@ class TestCache:
         c._put_sync("http://x.tld", {"score": 0.0})
         assert c.stats()["cache_entries"] == 1
 
+    def test_many_urls_are_read_and_written_at_once(self, tmp_path, monkeypatch):
+        c = rep.Cache(str(tmp_path / "c.db"))
+        urls = [f"http://h{i}.tld/p?q='{i}" for i in range(1203)]
+        asyncio.run(c.put_many((u, {"score": i, "cached": True}) for i, u in enumerate(urls)))
+        assert c.stats()["cache_entries"] == 1203
+        # More URLs than one statement takes: read in several, same answer.
+        statements = []
+        real = c._run
+
+        def counting(work):
+            def traced(db):
+                db.set_trace_callback(statements.append)
+                try:
+                    return work(db)
+                finally:
+                    db.set_trace_callback(None)
+
+            return real(traced)
+
+        monkeypatch.setattr(c, "_run", counting)
+        found = asyncio.run(c.get_many([*urls, "http://absent.tld/", urls[0]]))
+        assert len([q for q in statements if q.startswith("SELECT url")]) == 3  # 500 + 500 + 204
+        assert set(found) == set(urls)
+        assert all(
+            found[u]["score"] == i and found[u]["cached"] is True for i, u in enumerate(urls)
+        )
+        # The same rows as one get() per URL.
+        assert found[urls[7]] == asyncio.run(c.get(urls[7]))
+        assert asyncio.run(c.get_many([])) == {}
+        asyncio.run(c.put_many([]))
+
+    def test_put_many_is_one_transaction_and_replaces_like_put(self, tmp_path, monkeypatch):
+        c = rep.Cache(str(tmp_path / "c.db"))
+        asyncio.run(c.put("http://a.tld", {"score": 0.1}))
+        asyncio.run(
+            c.put_many(
+                [
+                    ("http://a.tld", {"score": 0.2, "gsb_skipped": "client_budget"}),
+                    ("http://b.tld", {"score": 0.3, "cached_age_sec": 4}),
+                    ("http://a.tld", {"score": 0.4}),
+                ]
+            )
+        )
+        found = asyncio.run(c.get_many(["http://a.tld", "http://b.tld"]))
+        assert found["http://a.tld"]["score"] == 0.4 and "gsb_skipped" not in found["http://a.tld"]
+        assert found["http://b.tld"]["cached_age_sec"] < 4 and c.stats()["cache_entries"] == 2
+        # A row that cannot be stored leaves none of its batch behind.
+        with pytest.raises(rep.sqlite3.Error):
+            asyncio.run(c.put_many([("http://c.tld", {"score": 0.0}), (object(), {"score": 0.0})]))
+        assert c.stats()["cache_entries"] == 2
+        # Expired rows are not returned, whatever the way they are asked for.
+        monkeypatch.setattr(rep, "CACHE_TTL_SEC", 0)
+        assert asyncio.run(c.get_many(["http://a.tld", "http://b.tld"])) == {}
+
+    def test_one_connection_is_kept_and_opened_again_after_an_error(self, tmp_path, monkeypatch):
+        c = rep.Cache(str(tmp_path / "c.db"))
+        opened = []
+        real_connect = rep.sqlite3.connect
+        monkeypatch.setattr(
+            rep.sqlite3, "connect", lambda *a, **kw: opened.append(kw) or real_connect(*a, **kw)
+        )
+        for i in range(5):
+            c._put_sync(f"http://h{i}.tld", {"score": 0.0})
+            assert c._get_sync(f"http://h{i}.tld") is not None
+        c.stats()
+        c._purge_sync()
+        assert opened == []  # the one opened with the cache served them all
+        # A connection that stopped working: the call that finds out
+        # opens another and still answers.
+        first = c._db
+        first.close()
+        assert c._get_sync("http://h0.tld")["cached"] is True
+        assert opened == [{"check_same_thread": False}] and c._db is not first
+        c._db.close()
+        c._put_sync("http://again.tld", {"score": 0.0})
+        assert c.stats()["cache_entries"] == 6 and len(opened) == 2
+        # Closed on purpose (shutdown), then used again.
+        c.close()
+        assert c._db is None
+        c.close()
+        assert c.stats()["cache_entries"] == 6 and len(opened) == 3
+
+    def test_a_cache_file_deleted_under_the_open_connection_is_made_again(self, tmp_path):
+        import os
+
+        path = str(tmp_path / "c.db")
+        c = rep.Cache(path)
+        c._put_sync("http://a.tld", {"score": 0.0})
+        os.remove(path)
+        # Not served from the deleted file the connection still holds.
+        assert c._get_sync("http://a.tld") is None
+        c._put_sync("http://b.tld", {"score": 0.0})
+        assert os.path.exists(path)
+        assert rep.Cache(path)._get_sync("http://b.tld") is not None
+
+    def test_an_error_that_stays_is_raised_after_one_new_connection(self, tmp_path, monkeypatch):
+        c = rep.Cache(str(tmp_path / "c.db"))
+        tries = []
+
+        def failing(db):
+            tries.append(db)
+            raise rep.sqlite3.OperationalError("disk I/O error")
+
+        with pytest.raises(rep.sqlite3.OperationalError):
+            c._run(failing)
+        assert len(tries) == 2 and tries[0] is not tries[1]
+        assert c._get_sync("http://a.tld") is None  # the cache still works
+
+    def test_many_threads_share_the_connection_one_at_a_time(self, tmp_path):
+        from concurrent.futures import ThreadPoolExecutor
+
+        c = rep.Cache(str(tmp_path / "c.db"))
+        inside = []
+        real = c._run
+
+        def one_at_a_time(work):
+            assert not inside, "two threads on the connection at once"
+            inside.append(1)
+            try:
+                return real(work)
+            finally:
+                inside.pop()
+
+        c._run = one_at_a_time
+
+        def worker(k):
+            urls = [f"http://{k}-{j}.tld" for j in range(50)]
+            c._put_many_sync([(u, {"score": k}) for u in urls])
+            for _ in range(5):
+                assert len(c._get_many_sync(urls)) == 50
+                c.stats()
+            return k
+
+        with ThreadPoolExecutor(8) as pool:
+            assert sorted(pool.map(worker, range(8))) == list(range(8))
+        assert c.stats()["cache_entries"] == 400
+
     def test_sync_and_async_calls_from_threads_do_not_collide(self, tmp_path, monkeypatch):
         # /health and /reputation/stats run in worker threads while the
         # event loop writes; every call must go through the same lock.
@@ -390,6 +527,35 @@ class TestCascade:
         eng = make_engine(tmp_path, phishtank=FakePhishTank({bad}), urlhaus=FakeUrlhaus({bad}))
         [v] = asyncio.run(eng.check_urls([bad]))
         assert v["score"] == pytest.approx(1.0)  # 0.4 * 2 + 0.2
+
+    def test_a_scan_of_a_hundred_links_goes_to_the_cache_twice(
+        self, tmp_path, offline, monkeypatch
+    ):
+        eng = make_engine(tmp_path, gsb=FakeGsb(set()))
+        monkeypatch.setattr(rep, "GSB_MAX_PER_SCAN", 200)
+        hops = []
+        real = asyncio.to_thread
+
+        async def to_thread(fn, *a, **kw):
+            hops.append(fn.__name__)
+            return await real(fn, *a, **kw)
+
+        monkeypatch.setattr(rep.asyncio, "to_thread", to_thread)
+        urls = [f"https://h{i}.tld/" for i in range(100)]
+        out = asyncio.run(eng.check_urls([*urls, urls[0]]))
+        assert hops == ["_get_many_sync", "_put_many_sync"]
+        assert [v["url"] for v in out] == [*urls, urls[0]] and not any(v["cached"] for v in out)
+        assert (eng._hits, eng._misses) == (0, 101)  # counted per link, as before
+        out = asyncio.run(eng.check_urls(urls))
+        assert hops == ["_get_many_sync", "_put_many_sync", "_get_many_sync"]
+        assert all(v["cached"] for v in out) and (eng._hits, eng._misses) == (100, 101)
+
+    def test_shutdown_closes_the_cache_connection(self, tmp_path, offline):
+        eng = make_engine(tmp_path)
+        asyncio.run(eng.check_urls(["https://a.tld/"]))
+        assert eng.cache._db is not None
+        asyncio.run(eng.shutdown())
+        assert eng.cache._db is None
 
     def test_second_lookup_served_from_cache(self, tmp_path, offline):
         bad = "http://evil.tld/"
