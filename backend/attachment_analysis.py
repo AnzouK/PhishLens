@@ -268,6 +268,7 @@ def _pdf_text_layer(raw: bytes) -> tuple[list[str], int, int, list[str]]:
             if text_full and len(links) >= MAX_EXTRACTED_URLS:
                 break
             if not text_full:
+                # A page whose text cannot be laid out still has links.
                 try:
                     t = page.extract_text() or ""
                     if t:
@@ -275,19 +276,13 @@ def _pdf_text_layer(raw: bytes) -> tuple[list[str], int, int, list[str]]:
                         chars += len(t)
                     pages_read = i + 1
                 except Exception:
-                    continue
+                    pass
             # A broken annotation must not cost the text of the page.
             try:
                 _page_links(page, links)
             except Exception:
                 pass
     return text_chunks, pages_read, page_count, links
-
-
-def _add_new(urls: list[str], more: list[str]) -> None:
-    for u in more:
-        if u not in urls:
-            urls.append(u)
 
 
 def _add_uri_annotations(raw: bytes, urls: list[str]) -> None:
@@ -344,13 +339,14 @@ def analyse_pdf(raw: bytes, filename: str) -> dict[str, Any]:
 
     # What can be clicked comes first: a page full of written addresses
     # must not push the button's real target past the URL cap.
-    urls = list(links)
+    clickable = list(links)
     if links and "contains_link_annotation" not in markers:
         # The byte search for /URI misses it in a compressed object stream.
         markers.append("contains_link_annotation")
-    if len(urls) < MAX_EXTRACTED_URLS:
-        _add_uri_annotations(raw, urls)
-    _add_new(urls, extract_urls(text))
+    if len(clickable) < MAX_EXTRACTED_URLS:
+        _add_uri_annotations(raw, clickable)
+    written = extract_urls(text)
+    read_by_ocr: list[str] = []
 
     # Render the first pages once. QR decoding always runs. OCR only runs
     # when the PDF has almost no text layer.
@@ -365,14 +361,19 @@ def analyse_pdf(raw: bytes, filename: str) -> dict[str, Any]:
             text = (text + "\n" + without_invisible(scan["text"])).strip()[:MAX_EXTRACTED_TEXT]
             ocr_used = True
         qr_found = scan["qr_urls"]
-        _add_new(urls, extract_urls(scan["text"]) if scan["text"] else [])
-        _add_new(urls, qr_found)
+        read_by_ocr = extract_urls(scan["text"]) if scan["text"] else []
     if scanned:
         markers.append("image_only_pdf")
     if qr_found:
         markers.append("contains_qr_code")
     if ocr_used:
         markers.append("text_from_ocr")
+    # The groups keep their order (clickable, written, read by OCR, QR
+    # codes) and none can push out an earlier one. Within a group the first
+    # link of each host comes before any repeat: the reputation check
+    # sends the first links of this list to Safe Browsing, and thirty
+    # buttons to one site must not use that up before another site's.
+    urls = list(rank_links(clickable, written, read_by_ocr, qr_found, limit=MAX_EXTRACTED_URLS))
 
     return {
         "kind": "pdf",
@@ -382,7 +383,7 @@ def analyse_pdf(raw: bytes, filename: str) -> dict[str, Any]:
         "pages_read": pages_read,
         "extracted_text": text,
         "extracted_text_chars": len(text),
-        "extracted_urls": urls[:MAX_EXTRACTED_URLS],
+        "extracted_urls": urls,
         "notable_features": markers,
         "qr_urls": qr_found,
         "ocr_used": ocr_used,
