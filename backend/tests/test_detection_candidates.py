@@ -62,6 +62,17 @@ def test_every_candidate_is_off_by_default_and_health_does_not_list_any(client):
         "URL_SHORTENER_SIGNAL",
         "INBOX_CLOUD_LINK_RULE",
         "TEXT_HEAD_TAIL",
+        # The second set (test_detection_candidates_more.py).
+        "HIGH_ABUSE_TLD_RULE",
+        "BRAND_IN_LINK_RULE",
+        "DECEPTIVE_LINK_TEXT_RULE",
+        "INLINE_QR_RULE",
+        "USER_CONTENT_LINK_RULE",
+        "RISKY_ATTACHMENT_NAME_RULE",
+        "ALIGNED_IGNORES_FOOTER_LINKS",
+        "FREE_REPLY_TO_RULE",
+        "EXTRA_BRANDS",
+        "TEXT_MAX_LENGTH",
     )
     assert [getattr(settings, name) for name in FLAGS] == [False] * len(FLAGS)
     assert not settings.IMPERSONATION_DOMAIN_ALLOW

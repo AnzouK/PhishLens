@@ -1,0 +1,970 @@
+"""
+The second set of detection candidates (settings.py, candidate_rules.py).
+
+As in test_detection_candidates.py, every rule is tested in both states:
+off, the answer of the release is unchanged and nothing more is read in
+the email; on, the rule does what the table of docs/operations.md says.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+from email.message import EmailMessage
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")  # TestClient transport
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from tests.conftest import import_extension_backend  # noqa: E402
+
+eb = import_extension_backend()
+import candidate_rules as cr  # noqa: E402
+
+import fusion  # noqa: E402
+import known_domains  # noqa: E402
+import sender_trust as st  # noqa: E402
+import settings  # noqa: E402
+import structured_agents as sa  # noqa: E402
+import text_model as tm  # noqa: E402
+from link_alignment import footer_link, link_profile, links_elsewhere_only  # noqa: E402
+
+SECOND_SET = eb.DETECTION_CANDIDATES[6:]
+# The fields of an /analyse answer in the release. A candidate that is on
+# may add its own; with every candidate off there are exactly these.
+RELEASE_FIELDS = {
+    "verdict",
+    "fused_score",
+    "high_confidence_override",
+    "forced_by",
+    "trust_path",
+    "trusted_sender",
+    "sender_domain",
+    "forwarded",
+    "shared_links",
+    "link_alignment",
+    "links_elsewhere",
+    "text_agent_used",
+    "language",
+    "sender_auth",
+    "url_reputation",
+    "agents",
+    "auth_source",
+    "cached",
+}
+RELEASE_LINK_COUNTS = {"links", "aligned", "well_known", "cloud", "tracking", "other"}
+WORDS = "Your invoice for this month is ready, open it to see the amount due."
+
+
+@pytest.fixture
+def on(monkeypatch):
+    def switch(name: str, value=True):
+        assert name in SECOND_SET
+        monkeypatch.setattr(settings, name, value)
+
+    return switch
+
+
+@pytest.fixture
+def scores(monkeypatch):
+    """Fix the text and link scores of the next scans."""
+
+    def fix(text: float = 0.02, url: float | None = None):
+        monkeypatch.setattr(tm, "text_agent", lambda _body: text)
+        if url is not None:
+            monkeypatch.setattr(sa, "url_agent", lambda _urls, body_text="": url)
+        eb._RESULT_CACHE.clear()
+
+    return fix
+
+
+@pytest.fixture
+def client(monkeypatch, scores):
+    monkeypatch.setenv("REPUTATION_ENABLE_DBL", "0")
+    monkeypatch.setattr(eb, "_REPUTATION_AVAILABLE", False)
+    monkeypatch.setattr(sa, "_URL_AGENT", None)
+    monkeypatch.setattr(sa, "_METADATA_AGENT", None)
+    scores()
+    yield TestClient(eb.app)
+    eb._RESULT_CACHE.clear()
+
+
+def post(client, **scan) -> dict:
+    eb._RESULT_CACHE.clear()
+    r = client.post("/analyse", json=scan)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def eml(
+    *,
+    sender: str = "Billing <billing@unknownco.example>",
+    html: str = f"<p>{WORDS}</p>",
+    reply_to: str | None = None,
+    auth: str | None = None,
+    files: dict[str, bytes] | None = None,
+    inline: list[bytes] | None = None,
+) -> str:
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["Subject"] = "Your invoice"
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    if auth:
+        msg["Authentication-Results"] = f"mx.google.com; {auth}"
+    msg.set_content(html, subtype="html")
+    for image in inline or []:
+        msg.add_related(image, maintype="image", subtype="png", cid="<qr@x>")
+    for name, data in (files or {}).items():
+        msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+    return base64.b64encode(msg.as_bytes()).decode()
+
+
+# Every setting off
+def test_the_second_set_is_off_by_default():
+    assert SECOND_SET == (
+        "HIGH_ABUSE_TLD_RULE",
+        "BRAND_IN_LINK_RULE",
+        "DECEPTIVE_LINK_TEXT_RULE",
+        "INLINE_QR_RULE",
+        "USER_CONTENT_LINK_RULE",
+        "RISKY_ATTACHMENT_NAME_RULE",
+        "ALIGNED_IGNORES_FOOTER_LINKS",
+        "FREE_REPLY_TO_RULE",
+        "EXTRA_BRANDS",
+        "TEXT_MAX_LENGTH",
+    )
+    assert not any(getattr(settings, name) for name in SECOND_SET)
+    assert not eb._candidate_rules_on()
+
+
+def test_off_nothing_more_is_read_and_the_answer_has_the_fields_of_the_release(client, monkeypatch):
+    """Any call into candidate_rules fails this test: with the settings
+    off, a scan must not get that far."""
+
+    def not_called(*_a, **_k):
+        raise AssertionError("a candidate rule ran with its setting off")
+
+    for name in (
+        "inline_qr_urls",
+        "eml_link_texts",
+        "eml_attachment_names",
+        "eml_inline_images",
+        "client_link_texts",
+        "names_from_extensions",
+        "deceptive_link_texts",
+        "brand_in_links",
+        "high_abuse_tld",
+        "user_page_link",
+        "risky_attachment_names",
+        "free_reply_to",
+    ):
+        monkeypatch.setattr(cr, name, not_called)
+    monkeypatch.setattr(eb, "_candidates", not_called)
+    raw = eml(
+        html='<p>Sign in at <a href="https://evil.example/x">https://www.paypal.com/signin</a></p>',
+        reply_to="collect@gmail.com",
+        files={"invoice.pdf.exe": b"MZ"},
+    )
+    context = {
+        "link_texts": [{"text": "paypal.com", "url": "https://evil.example/x"}],
+        "attachment_exts": ["pdf.exe"],
+    }
+    for scan in (
+        {"raw_email_b64": raw},
+        {"raw_email_b64": raw, "client_context": context},
+        {"raw_text": WORDS + " https://paypal-secure.site/a", "sender_email": "a@b.example"},
+        {"raw_text": WORDS, "client_context": {"origin": "gmail", **context}},
+    ):
+        res = post(client, **scan)
+        assert set(res) == RELEASE_FIELDS
+        assert set(res["link_alignment"]) == RELEASE_LINK_COUNTS
+
+
+def test_off_the_paths_and_the_brand_table_are_those_of_the_release():
+    for path in (
+        settings.PATH_DEFAULT,
+        settings.PATH_INBOX_SOFT,
+        settings.PATH_CRYPTO,
+        settings.PATH_DMARC,
+        settings.PATH_TRUSTED,
+        settings.PATH_OUTLOOK_INTERNAL,
+    ):
+        assert fusion.with_candidates(path, []) is path
+    assert st._brands() is known_domains.BRANDS
+    assert st._domain_names() is st._DOMAIN_NAMES
+    assert not set(known_domains.EXTRA_BRANDS) & set(known_domains.BRANDS)
+    for brand, labels in known_domains.EXTRA_BRAND_DOMAINS.items():
+        assert not labels & known_domains.BRANDS[brand]
+
+
+def test_health_lists_the_new_candidates_that_are_on(client, on):
+    on("HIGH_ABUSE_TLD_RULE")
+    on("TEXT_MAX_LENGTH", 512)
+    assert client.get("/health").json()["detection_candidates"] == [
+        "HIGH_ABUSE_TLD_RULE",
+        "TEXT_MAX_LENGTH",
+    ]
+
+
+def test_the_new_hints_of_the_page_are_bounded_and_optional():
+    ctx = eb.ClientContext(
+        link_texts=[{"text": "t" * 500, "url": "https://a.example/" + "p" * 5000, "more": 1}] * 40,
+        attachment_exts=["x" * 200] * 40,
+    )
+    assert len(ctx.link_texts) == 20 and len(ctx.attachment_exts) == 20
+    assert len(ctx.link_texts[0].text) == 200 and len(ctx.link_texts[0].url) == 2048
+    assert len(ctx.attachment_exts[0]) == 49
+    assert eb.ClientContext().link_texts is None
+    assert "link_texts" not in eb._sent(eb.ClientContext(origin="gmail"))
+
+
+# HIGH_ABUSE_TLD_RULE
+# The phishing the November benchmark missed: calm wording (0.01), a link
+# the trained model is sure about (0.97), on a .site domain.
+NOVEMBER = {
+    "raw_text": WORDS + " https://account-review.site/open",
+    "sender_email": "service@unknownco.example",
+}
+
+
+def test_abuse_tld_off_the_november_miss_is_still_missed(client, scores):
+    scores(text=0.01, url=0.97)
+    res = post(client, **NOVEMBER)
+    assert res["trust_path"] == "default"
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+
+
+def test_abuse_tld_on_the_november_miss_is_caught(client, scores, on):
+    on("HIGH_ABUSE_TLD_RULE")
+    scores(text=0.01, url=0.97)
+    res = post(client, **NOVEMBER)
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
+    assert set(res) == RELEASE_FIELDS  # the rule adds no field
+
+
+def test_abuse_tld_on_needs_the_link_score_the_tld_and_no_link_to_the_sender(client, scores, on):
+    on("HIGH_ABUSE_TLD_RULE")
+    scores(text=0.01, url=0.84)
+    assert post(client, **NOVEMBER)["verdict"] == "safe"
+    scores(text=0.01, url=0.97)
+    ordinary = {**NOVEMBER, "raw_text": WORDS + " https://account-review.example/open"}
+    assert post(client, **ordinary)["verdict"] == "safe"
+    # One link to the sender's own domain next to the .site one.
+    own = {**NOVEMBER, "raw_text": NOVEMBER["raw_text"] + " https://unknownco.example/help"}
+    assert post(client, **own)["verdict"] == "safe"
+
+
+def test_abuse_tld_on_a_sender_on_such_a_domain_counts_even_with_its_own_links(client, scores, on):
+    scan = {
+        "raw_text": WORDS + " https://billing-desk.online/open",
+        "sender_email": "service@billing-desk.online",
+    }
+    scores(text=0.01, url=0.97)
+    assert post(client, **scan)["verdict"] == "safe"
+    on("HIGH_ABUSE_TLD_RULE")
+    res = post(client, **scan)
+    assert res["link_alignment"]["aligned"] == 1
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
+
+
+def test_abuse_tld_on_only_the_default_path(client, scores, on):
+    on("HIGH_ABUSE_TLD_RULE")
+    scores(text=0.01, url=0.97)
+    inbox = {**NOVEMBER, "client_context": {"origin": "gmail", "gmail_in_inbox": True}}
+    res = post(client, **inbox)
+    assert res["trust_path"] == "gmail_inbox_soft"
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+    for path in (
+        settings.PATH_INBOX_SOFT,
+        settings.PATH_CRYPTO,
+        settings.PATH_DMARC,
+        settings.PATH_TRUSTED,
+        settings.PATH_OUTLOOK_INTERNAL,
+    ):
+        assert fusion.with_candidates(path, ["HIGH_ABUSE_TLD_RULE"]) is path
+    assert fusion.with_candidates(settings.PATH_DEFAULT, ["HIGH_ABUSE_TLD_RULE"]).forcing == (
+        *settings.PATH_DEFAULT.forcing,
+        "high_abuse_tld",
+    )
+
+
+def test_abuse_tlds_are_not_a_strong_link_sign():
+    assert (
+        frozenset(
+            [
+                "site",
+                "top",
+                "xyz",
+                "icu",
+                "cfd",
+                "sbs",
+                "cyou",
+                "buzz",
+                "rest",
+                "shop",
+                "online",
+                "store",
+                "vip",
+                "live",
+                "pro",
+                "loan",
+            ]
+        )
+        == known_domains.HIGH_ABUSE_TLDS
+    )
+    assert not known_domains.HIGH_ABUSE_TLDS & known_domains.SUSPICIOUS_TLDS
+    assert not sa.strong_link_sign(["https://account-review.site/open"])
+    assert sa.url_heuristic(["https://my.shop/a"]) == 0.0
+
+
+def test_abuse_tld_reads_the_host_a_browser_opens():
+    assert cr.high_abuse_tld(["https://a.site/x"], 0, "x@corp.example")
+    assert cr.high_abuse_tld(["https://paypal.com@a.TOP/x"], 0, "x@corp.example")
+    assert not cr.high_abuse_tld(["https://a.site.example/x"], 0, "x@corp.example")
+    assert not cr.high_abuse_tld(["https://a.example/x.site"], 0, "x@corp.example")
+    assert not cr.high_abuse_tld(["https://a.site/x"], 1, "x@corp.example")
+    assert cr.high_abuse_tld([], 3, "Shop <x@mail.corp.store>")
+    assert not cr.high_abuse_tld([], 0, "")
+
+
+# BRAND_IN_LINK_RULE
+BRAND_LINK = {
+    "raw_text": WORDS + " https://paypal-secure.example/signin",
+    "sender_email": "service@unknownco.example",
+}
+
+
+def test_brand_in_link_off_a_confident_link_score_alone_does_not_decide(client, scores):
+    scores(text=0.05, url=0.95)
+    res = post(client, **BRAND_LINK)
+    assert res["verdict"] == "safe" and "brand_in_link" not in res
+
+
+def test_brand_in_link_on_it_is_a_strong_link_sign(client, scores, on):
+    on("BRAND_IN_LINK_RULE")
+    scores(text=0.05, url=0.95)
+    res = post(client, **BRAND_LINK)
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["confirmed_link"]
+    assert res["brand_in_link"] == "paypal"
+    # A strong sign lets a confident link score decide; it does not
+    # decide alone.
+    scores(text=0.05, url=0.60)
+    res = post(client, **BRAND_LINK)
+    assert res["verdict"] == "safe" and res["brand_in_link"] == "paypal"
+
+
+def test_brand_in_link_leaves_the_brands_known_sites_and_click_tracking_alone():
+    assert cr.brand_in_links(["https://paypa1.example/a"]) == "paypal"
+    assert cr.brand_in_links(["https://x.example/a", "https://netflix-billing.example"]) == (
+        "netflix"
+    )
+    for url in (
+        "https://www.paypal.com/signin",
+        "https://paypal.fr/",
+        "https://github.com/paypal/sdk",
+        "https://example.org/paypal-secure",  # in the path, not the domain
+        "https://paypal.sendgrid.net/ls/click",  # a customer name at a mailer
+        "https://192.0.2.7/paypal",
+        "https://steam-cleaning.example.invalid.",
+    ):
+        assert cr.brand_in_links([url]) in (None, "steam"), url
+    assert cr.brand_in_links(["https://paypal.sendgrid.net/ls/click"]) is None
+    assert cr.brand_in_links([]) is None
+
+
+# DECEPTIVE_LINK_TEXT_RULE
+def test_the_domain_a_link_text_shows():
+    for text, domain in (
+        ("https://www.paypal.com/signin", "paypal.com"),
+        ("www.unknown-shop.example", "unknown-shop.example"),
+        ("HTTP://Secure.Bank.co.uk/a?b=c", "bank.co.uk"),
+        ("Sign in at paypal.com now", "paypal.com"),
+        ("pay\u200bpal.com", "paypal.com"),
+    ):
+        assert cr.shown_domain(text) == domain, text
+    for text in (
+        "Click here",
+        "",
+        "Version 2.0 is out",
+        "See report.final for details",  # not a known site inside a sentence
+        "billing@paypal.com",
+        "a" * 5000,
+    ):
+        assert cr.shown_domain(text) == "", text
+
+
+def test_a_link_shown_as_one_site_that_opens_another_is_deceptive():
+    evil = "https://evil.example/x"
+    assert cr.deceptive_link_texts([("https://www.paypal.com/signin", evil)]) == [evil]
+    assert cr.deceptive_link_texts([("Sign in at paypal.com", evil), ("paypal.com", evil)]) == [
+        evil
+    ]
+    honest = [
+        ("https://www.paypal.com/signin", "https://www.paypal.com/signin"),
+        ("paypal.com", "https://support.paypal.com/help"),  # same organisation
+        ("microsoft.com", "https://login.office.com/"),  # two domains of one brand
+        ("www.shop.example", "https://u123.ct.sendgrid.net/ls/click?upn=x"),  # click tracking
+        ("www.shop.example", "https://eur01.safelinks.protection.outlook.com/?url=x"),
+        ("www.shop.example", "https://www.linkedin.com/company/shop"),  # a known site
+        ("Click here", evil),
+        ("www.shop.example", "mailto:hello@other.example"),
+    ]
+    assert cr.deceptive_link_texts(honest) == []
+
+
+DECEPTIVE_HTML = (
+    f"<p>{WORDS}</p>"
+    '<p><a href="https://evil.example/x">https://www.paypal.com/signin</a></p>'
+    '<p><a href="https://unknownco.example/help">Help</a></p>'
+)
+
+
+def test_deceptive_text_off_is_not_looked_for(client, scores):
+    scores(text=0.05, url=0.95)
+    res = post(client, raw_email_b64=eml(html=DECEPTIVE_HTML))
+    assert res["verdict"] == "safe" and "deceptive_link_text" not in res
+
+
+def test_deceptive_text_on_is_flagged_and_is_a_strong_link_sign(client, scores, on):
+    on("DECEPTIVE_LINK_TEXT_RULE")
+    scores(text=0.05, url=0.95)
+    res = post(client, raw_email_b64=eml(html=DECEPTIVE_HTML))
+    assert res["deceptive_link_text"] is True
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["confirmed_link"]
+    # Flagged, but the link score is not confident: the verdict stands.
+    scores(text=0.05, url=0.30)
+    res = post(client, raw_email_b64=eml(html=DECEPTIVE_HTML))
+    assert res["deceptive_link_text"] is True and res["verdict"] == "safe"
+    honest = DECEPTIVE_HTML.replace("https://evil.example/x", "https://www.paypal.com/signin")
+    res = post(client, raw_email_b64=eml(html=honest))
+    assert res["deceptive_link_text"] is False
+
+
+def test_deceptive_text_on_reads_the_pairs_the_page_sends(client, scores, on):
+    on("DECEPTIVE_LINK_TEXT_RULE")
+    scores(text=0.05, url=0.95)
+    scan = {
+        "raw_text": WORDS,
+        "sender_email": "service@unknownco.example",
+        "client_context": {
+            "origin": "gmail",
+            "link_urls": ["https://evil.example/x"],
+            "link_texts": [{"text": "www.paypal.com", "url": "https://evil.example/x"}],
+        },
+    }
+    res = post(client, **scan)
+    assert res["deceptive_link_text"] is True and res["forced_by"] == ["confirmed_link"]
+    scan["client_context"]["link_texts"] = [{"text": "Open", "url": "https://evil.example/x"}]
+    assert post(client, **scan)["deceptive_link_text"] is False
+
+
+def test_the_pairs_of_the_page_are_untrusted():
+    sent = [
+        {"text": "paypal.com", "url": "https://evil.example/x"},
+        {"text": "paypal.com", "url": "javascript:alert(1)"},
+        {"text": 5, "url": "https://evil.example/y"},
+        "paypal.com",
+        None,
+        *({"text": "a.example", "url": f"https://b.example/{i}"} for i in range(50)),
+    ]
+    pairs = cr.client_link_texts(sent)
+    assert pairs[0] == ("paypal.com", "https://evil.example/x")
+    assert len(pairs) == cr.MAX_LINK_TEXTS
+    assert cr.client_link_texts(None) == [] and cr.client_link_texts("x") == []
+
+
+# INLINE_QR_RULE
+def qr_png(payload: str) -> bytes:
+    cv2 = pytest.importorskip("cv2")
+    pytest.importorskip("PIL")
+    code = cv2.QRCodeEncoder_create().encode(payload)
+    big = cv2.resize(code, (290, 290), interpolation=cv2.INTER_NEAREST)
+    framed = cv2.copyMakeBorder(big, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
+    ok, data = cv2.imencode(".png", framed)
+    assert ok
+    return data.tobytes()
+
+
+def padded(image: bytes) -> bytes:
+    """PNG readers stop at the end mark, so bytes after it only add size."""
+    return image + b"\0" * max(0, cr.QR_MIN_BYTES - len(image))
+
+
+QR_TARGET = "https://qr-landing.site/signin"
+
+
+def test_inline_qr_off_images_are_not_opened(client, scores, monkeypatch):
+    import ocr
+
+    monkeypatch.setattr(ocr, "decode_qr", lambda _img: pytest.fail("decoded with the rule off"))
+    scores(text=0.05)
+    res = post(client, raw_email_b64=eml(inline=[padded(qr_png(QR_TARGET))]))
+    assert "inline_qr_urls" not in res and res["link_alignment"]["links"] == 0
+
+
+def test_inline_qr_on_the_link_of_the_code_joins_the_links_of_the_email(client, scores, on):
+    on("INLINE_QR_RULE")
+    scores(text=0.05)
+    image = padded(qr_png(QR_TARGET))
+    res = post(client, raw_email_b64=eml(inline=[image]))
+    assert res["inline_qr_urls"] == [QR_TARGET]
+    assert res["link_alignment"]["links"] == 1 and res["link_alignment"]["other"] == 1
+    # The same code written in the HTML as a data: image.
+    data_uri = "data:image/png;base64," + base64.b64encode(image).decode()
+    res = post(client, raw_email_b64=eml(html=f'<p>{WORDS}</p><img src="{data_uri}">'))
+    assert res["inline_qr_urls"] == [QR_TARGET]
+    # No image, and a scan without the .eml: an empty list, or no field.
+    assert post(client, raw_email_b64=eml())["inline_qr_urls"] == []
+    assert "inline_qr_urls" not in post(client, raw_text=WORDS)
+
+
+def test_inline_qr_on_the_link_is_checked_like_any_other(client, scores, on, monkeypatch):
+    on("INLINE_QR_RULE")
+    on("HIGH_ABUSE_TLD_RULE")
+    scores(text=0.05, url=0.95)
+    res = post(client, raw_email_b64=eml(inline=[padded(qr_png(QR_TARGET))]))
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
+
+
+def test_inline_images_are_bounded():
+    def message(images, files=None):
+        return base64.b64decode(eml(inline=images, files=files))
+
+    ok = b"\x89PNG" + b"x" * 3000
+    assert cr.eml_inline_images(message([ok] * 5)) == [ok] * cr.QR_MAX_IMAGES
+    assert cr.eml_inline_images(message([b"tiny", b"x" * (cr.QR_MAX_BYTES + 1)])) == []
+    # An image sent as a file to download is the attachment scan's.
+    msg = EmailMessage()
+    msg["From"] = "a@b.example"
+    msg.set_content("hello")
+    msg.add_attachment(ok, maintype="image", subtype="png", filename="scan.png")
+    assert cr.eml_inline_images(msg.as_bytes()) == []
+    assert cr.eml_inline_images(b"not an email at all") == []
+
+
+def test_inline_qr_skips_what_is_not_a_readable_image(monkeypatch):
+    pytest.importorskip("cv2")
+    from PIL import Image
+
+    spacer = io.BytesIO()
+    Image.new("RGB", (1, 1)).save(spacer, "PNG")
+    raw = base64.b64decode(eml(inline=[padded(spacer.getvalue()), b"x" * 5000]))
+    import ocr
+
+    monkeypatch.setattr(ocr, "decode_qr", lambda _img: pytest.fail("a 1x1 image was decoded"))
+    assert cr.inline_qr_urls(raw) == []
+
+
+# USER_CONTENT_LINK_RULE
+FORM = {
+    "raw_text": "Your mailbox is almost full. Confirm your password on this form: "
+    "https://forms.office.com/r/AbCdEf",
+    "sender_email": "it-desk@unknownco.example",
+}
+IN_INBOX = {"client_context": {"origin": "gmail", "gmail_in_inbox": True}}
+
+
+@pytest.mark.parametrize("context", [{}, IN_INBOX])
+def test_user_content_off_wording_under_the_override_does_not_decide(client, scores, context):
+    scores(text=0.75)
+    res = post(client, **FORM, **context)
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+
+
+@pytest.mark.parametrize(
+    "context,path", [({}, "default"), (IN_INBOX, "gmail_inbox_soft")], ids=["default", "inbox"]
+)
+def test_user_content_on_a_public_form_with_phishing_wording_is_flagged(
+    client, scores, on, context, path
+):
+    on("USER_CONTENT_LINK_RULE")
+    scores(text=0.75)
+    res = post(client, **FORM, **context)
+    assert res["trust_path"] == path
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["user_content_link"]
+    scores(text=0.69)
+    assert post(client, **FORM, **context)["verdict"] == "safe"
+    scores(text=0.75)
+    other = {**FORM, "raw_text": FORM["raw_text"].split("https://")[0] + "https://a.example/f"}
+    assert post(client, **other, **context)["verdict"] == "safe"
+
+
+def test_user_content_on_leaves_the_proven_senders_and_outlook_internal_alone(on):
+    for path in (
+        settings.PATH_CRYPTO,
+        settings.PATH_DMARC,
+        settings.PATH_TRUSTED,
+        settings.PATH_OUTLOOK_INTERNAL,
+    ):
+        assert fusion.with_candidates(path, ["USER_CONTENT_LINK_RULE"]) is path
+    # With the cloud rule of the first set: both signs on the inbox path.
+    both = fusion.with_candidates(settings.PATH_INBOX_SOFT_CLOUD, ["USER_CONTENT_LINK_RULE"])
+    assert both.forcing == ("safe_browsing", "cloud_file_link", "user_content_link")
+    assert (both.name, both.threshold) == ("gmail_inbox_soft", settings.PATH_INBOX_SOFT.threshold)
+
+
+def test_user_pages_are_the_publishing_hosts_not_the_redirectors():
+    for url in (
+        "https://forms.office.com/r/x",
+        "https://sites.google.com/view/x",
+        "https://docs.google.com/forms/d/e/x/viewform",
+        "https://contoso.sharepoint.com/:f:/g/x",
+        "https://sway.cloud.microsoft/x",
+        "https://my.canva.site/x",
+        "https://x.notion.site/y",
+    ):
+        assert cr.user_page_link([url]), url
+    for url in (
+        "https://t.co/abc",
+        "https://lnkd.in/abc",
+        "https://l.facebook.com/l.php?u=x",
+        "https://eur01.safelinks.protection.outlook.com/?url=x",
+        "https://www.canva.com/design/x",
+        "https://notforms.office.com.example/x",
+    ):
+        assert not cr.user_page_link([url]), url
+    assert known_domains.REDIRECT_HOSTS < known_domains.USER_CONTENT_HOSTS
+
+
+def test_user_content_sign_needs_a_text_that_was_read():
+    path = fusion.with_candidates(settings.PATH_DEFAULT, ["USER_CONTENT_LINK_RULE"])
+
+    def decide(p_text=0.75, **kw):
+        args = {"text_used": True, "path": path, "user_content_link": True, **kw}
+        return fusion.decide_email(p_text, 0.1, 0.1, rep=fusion.summarize_reputation([]), **args)
+
+    assert decide().forced_by == ("user_content_link",)
+    assert decide(p_text=settings.USER_CONTENT_TEXT_MIN).is_phishing
+    assert not decide(text_used=False).is_phishing
+    assert not decide(user_content_link=False).is_phishing
+    assert not decide(path=settings.PATH_DEFAULT).is_phishing
+
+
+# RISKY_ATTACHMENT_NAME_RULE
+def test_what_attachment_names_say():
+    for names, flags in (
+        (["invoice.pdf"], []),
+        (["photo.jpg", "notes.docx", "data.zip"], []),
+        (["invoice.pdf.exe"], ["double_extension", "program"]),
+        (["setup.msi"], ["program"]),
+        (["run.js"], ["script"]),
+        (["Invoice.LNK"], ["shortcut"]),
+        (["backup.iso"], ["disk_image"]),
+        (["statement.html"], ["web_page"]),
+        (["logo.svg", "page.htm", "saved.mht"], ["web_page"]),
+        (["invoice\u202efdp.exe"], ["double_extension", "program"]),
+        (["invoice.exe ."], ["program"]),
+        ([], []),
+    ):
+        assert cr.risky_attachment_names(names) == flags, names
+    assert cr.attachment_risk([]) == ""
+    assert cr.attachment_risk(["web_page"]) == "page"
+    assert cr.attachment_risk(["web_page", "script"]) == "runs"
+
+
+def test_names_are_rebuilt_from_the_extensions_the_page_sends():
+    sent = ["pdf", "PDF.EXE", " html ", "a/b", "x" * 60, "", 7, None, "tar.gz.exe"]
+    assert cr.names_from_extensions(sent) == ["file.pdf", "file.pdf.exe", "file.html"]
+    assert cr.names_from_extensions("pdf") == []
+    assert len(cr.names_from_extensions(["pdf"] * 99)) == cr.MAX_ATTACHMENT_NAMES
+
+
+def test_risky_attachment_off_names_are_not_read(client, scores):
+    scores(text=0.60)
+    res = post(client, raw_email_b64=eml(files={"invoice.pdf.exe": b"MZ", "form.html": b"<p>"}))
+    assert res["verdict"] == "safe" and "risky_attachments" not in res
+
+
+def test_risky_attachment_on_a_name_that_runs_something_decides(client, scores, on):
+    on("RISKY_ATTACHMENT_NAME_RULE")
+    scores(text=0.05)
+    res = post(client, raw_email_b64=eml(files={"invoice.pdf.exe": b"MZ"}))
+    assert res["risky_attachments"] == ["double_extension", "program"]
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["risky_attachment"]
+    res = post(client, raw_email_b64=eml(files={"report.pdf": b"%PDF"}))
+    assert res["risky_attachments"] == [] and res["verdict"] == "safe"
+
+
+def test_risky_attachment_on_an_attached_page_needs_the_wording_too(client, scores, on):
+    on("RISKY_ATTACHMENT_NAME_RULE")
+    raw = eml(files={"statement.html": b"<form>"})
+    scores(text=0.30)
+    res = post(client, raw_email_b64=raw)
+    assert res["risky_attachments"] == ["web_page"]
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+    scores(text=0.60)
+    res = post(client, raw_email_b64=raw)
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["risky_attachment"]
+
+
+def test_risky_attachment_on_reads_the_extensions_of_the_page(client, scores, on):
+    on("RISKY_ATTACHMENT_NAME_RULE")
+    scores(text=0.05)
+    scan = {
+        "raw_text": WORDS,
+        "sender_email": "billing@unknownco.example",
+        "client_context": {"origin": "gmail", "gmail_in_inbox": True, "attachment_exts": ["iso"]},
+    }
+    res = post(client, **scan)
+    assert res["trust_path"] == "gmail_inbox_soft"
+    assert res["risky_attachments"] == ["disk_image"]
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["risky_attachment"]
+    scan["client_context"]["attachment_exts"] = ["pdf", "docx"]
+    assert post(client, **scan)["verdict"] == "safe"
+
+
+def test_risky_attachment_on_a_proven_sender_is_flagged_only(client, scores, on):
+    on("RISKY_ATTACHMENT_NAME_RULE")
+    scores(text=0.05)
+    signed = (
+        "dkim=pass header.i=@unknownco.example; spf=pass smtp.mailfrom=unknownco.example; "
+        "dmarc=pass header.from=unknownco.example"
+    )
+    res = post(client, raw_email_b64=eml(auth=signed, files={"tool.exe": b"MZ"}))
+    assert res["trust_path"] == "crypto_verified"
+    assert res["risky_attachments"] == ["program"]
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+
+
+# ALIGNED_IGNORES_FOOTER_LINKS
+SENDER = "News <news@attacker-news.example>"
+UNSUBSCRIBE = "https://attacker-news.example/unsubscribe?u=1"
+LURE = "https://login-portal.example/signin"
+
+
+def test_footer_links():
+    for url in (
+        UNSUBSCRIBE,
+        "https://unsubscribe.shop.example/u/1",
+        "https://shop.example/email/preferences",
+        "https://shop.example/privacy-policy",
+        "https://shop.example/fr/mentions-legales",
+        "https://shop.example/se-desinscrire?id=1",
+        "https://shop.example/legal/terms",
+        "https://shop.example/CGV",
+        "https://shop.example/opt-out",
+    ):
+        assert footer_link(url), url
+    for url in (
+        "https://shop.example/",
+        "https://shop.example/account/signin",
+        "https://shop.example/orders/123",
+        "https://privacy.example/",  # the organisation's own name
+        "https://shop.example/terminal",
+        "https://shop.example/unsubtle",
+    ):
+        assert not footer_link(url), url
+
+
+def test_footer_off_an_unsubscribe_link_counts_as_a_link_to_the_sender():
+    counts = link_profile([UNSUBSCRIBE, LURE], SENDER)
+    assert set(counts) == RELEASE_LINK_COUNTS
+    assert counts["aligned"] == 1 and not links_elsewhere_only(counts)
+
+
+def test_footer_on_it_no_longer_hides_links_that_lead_elsewhere(on):
+    on("ALIGNED_IGNORES_FOOTER_LINKS")
+    counts = link_profile([UNSUBSCRIBE, LURE], SENDER)
+    assert counts["aligned"] == 0 and counts["footer"] == 1 and counts["links"] == 2
+    assert links_elsewhere_only(counts)
+    # A real link to the sender's site still counts.
+    counts = link_profile([UNSUBSCRIBE, LURE, "https://attacker-news.example/offers"], SENDER)
+    assert counts["aligned"] == 1 and not links_elsewhere_only(counts)
+    # Someone else's unsubscribe link is not the sender's footer.
+    counts = link_profile(["https://other.example/unsubscribe"], SENDER)
+    assert counts["footer"] == 0 and counts["other"] == 1
+
+
+def test_footer_decides_on_the_signed_path_only_when_on(client, scores, on):
+    signed = (
+        "dkim=pass header.i=@attacker-news.example; spf=pass "
+        "smtp.mailfrom=attacker-news.example; dmarc=pass header.from=attacker-news.example"
+    )
+    html = f'<p>{WORDS}</p><a href="{LURE}">Sign in</a><a href="{UNSUBSCRIBE}">Unsubscribe</a>'
+    raw = eml(sender=SENDER, auth=signed, html=html)
+    scores(text=0.60)
+    res = post(client, raw_email_b64=raw)
+    assert res["trust_path"] == "crypto_verified" and res["verdict"] == "safe"
+    on("ALIGNED_IGNORES_FOOTER_LINKS")
+    res = post(client, raw_email_b64=raw)
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["links_elsewhere"]
+    assert res["link_alignment"]["footer"] == 1 and res["links_elsewhere"] is True
+
+
+# FREE_REPLY_TO_RULE
+def test_a_reply_to_on_a_free_mailbox():
+    def free(sender, reply_to):
+        return cr.free_reply_to({"from": sender, "reply-to": reply_to})
+
+    assert free("Billing <billing@corp.example>", "collect.payments@gmail.com")
+    assert free("billing@corp.example", "Accounts <x@proton.me>")
+    assert not free("ana@gmail.com", "ana@outlook.com")  # a person with two mailboxes
+    assert not free("billing@corp.example", "support@corp.example")
+    assert not free("billing@corp.example", "x@other-company.example")
+    assert not free("billing@corp.example", "x@gmail.com.evil.example")
+    assert not cr.free_reply_to({"from": "billing@corp.example"})
+    assert not cr.free_reply_to({"reply-to": "x@gmail.com"})
+
+
+def test_free_reply_to_off_counts_as_any_other_reply_to(client, scores):
+    scores(text=0.60)
+    res = post(client, raw_email_b64=eml(reply_to="collect.payments@gmail.com"))
+    assert res["verdict"] == "safe" and "free_reply_to" not in res
+    assert res["agents"]["metadata"]["phishing_probability"] == pytest.approx(0.70)
+
+
+def test_free_reply_to_on_adds_to_the_sender_score_under_phishing_wording(client, scores, on):
+    on("FREE_REPLY_TO_RULE")
+    raw = eml(reply_to="collect.payments@gmail.com")
+    scores(text=0.60)
+    res = post(client, raw_email_b64=raw)
+    assert res["free_reply_to"] is True
+    assert res["agents"]["metadata"]["phishing_probability"] == pytest.approx(1.0)
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["confident_sender"]
+    # Calm wording: shown, but the score is left alone.
+    scores(text=0.40)
+    res = post(client, raw_email_b64=raw)
+    assert res["free_reply_to"] is True and res["verdict"] == "safe"
+    assert res["agents"]["metadata"]["phishing_probability"] == pytest.approx(0.70)
+    # Replies to another company: the rule of the release, nothing more.
+    scores(text=0.60)
+    res = post(client, raw_email_b64=eml(reply_to="x@other-company.example"))
+    assert res["free_reply_to"] is False and res["verdict"] == "safe"
+
+
+# EXTRA_BRANDS
+EXTRA_IMPOSTORS = {
+    "URSSAF <contact@cotisations-info.example>": "urssaf",
+    "Doctolib <rdv@sante-rappel.example>": "doctolib",
+    "SNCF Connect <billets@voyage-info.example>": "sncf",
+    "Votre conseiller CIC <x@banque-info.example>": "cic",
+    "LCL <x@banque-info.example>": "lcl",
+    "Revolut <x@card-review.example>": "revolut",
+    "FCMB <alerts@bank-notice.example>": "fcmb",
+    "Wema Bank <alerts@bank-notice.example>": "wema bank",
+    "Sterling Bank <alerts@bank-notice.example>": "sterling bank",
+}
+EXTRA_OWN = [
+    "URSSAF <ne-pas-repondre@info.urssaf.fr>",
+    "Urssaf <x@acoss.fr>",
+    "Doctolib <no-reply@doctolib.fr>",
+    "Doctolib <no-reply@email.doctolib.com>",
+    "SNCF Connect <x@mail.sncf-connect.com>",
+    "SNCF Connect <x@mail.sncfconnect.com>",
+    "SNCF <x@info.sncf.com>",
+    "SNCF Connect <x@connect.sncf>",
+    "CIC <x@cic.fr>",
+    "LCL <x@securite.lcl.fr>",
+    "Revolut <no-reply@revolut.com>",
+    "FCMB <customerservice@fcmb.com>",
+    "Wema Bank <purpleconnect@wemabank.com>",
+    "Sterling Bank <customercare@sterling.ng>",
+]
+
+
+@pytest.mark.parametrize("header", [*EXTRA_IMPOSTORS, *EXTRA_OWN])
+def test_extra_brands_off_these_names_are_not_brands(header):
+    assert st.impersonated_brand(header) is None
+
+
+@pytest.mark.parametrize("header,brand", EXTRA_IMPOSTORS.items())
+def test_extra_brands_on_the_name_over_another_address_is_impersonation(header, brand, on):
+    on("EXTRA_BRANDS")
+    assert st.impersonated_brand(header) == brand
+
+
+@pytest.mark.parametrize("header", EXTRA_OWN)
+def test_extra_brands_on_their_own_domains_are_theirs(header, on):
+    on("EXTRA_BRANDS")
+    assert st.impersonated_brand(header) is None
+
+
+def test_extra_brands_leave_ordinary_words_and_the_first_table_alone(on):
+    on("EXTRA_BRANDS")
+    for header in (
+        "Wise Owl Books <hello@wise-owl.example>",  # Wise is left out on purpose
+        "Fidelity <x@invest.example>",
+        "The sterling team <x@corp.example>",  # "sterling bank" is the name
+        "Cic and co <x@corp.example>",  # three letters need capitals
+        "Ana Silva <ana@corp.example>",
+    ):
+        assert st.impersonated_brand(header) is None, header
+    assert st.impersonated_brand("PayPal <x@evil.example>") == "paypal"
+    assert st.impersonated_brand("PayPal <service@paypal.com>") is None
+    assert list(st._brands())[: len(known_domains.BRANDS)] == list(known_domains.BRANDS)
+
+
+UK_SUBSIDIARIES = ["GTBank <info@gtbankuk.com>", "Zenith Bank <info@zenith-bank.co.uk>"]
+
+
+@pytest.mark.parametrize("header", UK_SUBSIDIARIES)
+def test_uk_subsidiaries_are_impostors_for_the_rule_of_the_release(header):
+    """The open point this setting answers: these are real, and flagged."""
+    assert st.impersonated_brand(header) in ("gtbank", "zenith bank")
+
+
+@pytest.mark.parametrize("header", UK_SUBSIDIARIES)
+def test_extra_brands_on_the_uk_subsidiaries_belong_to_their_bank(header, on):
+    on("EXTRA_BRANDS")
+    assert st.impersonated_brand(header) is None
+    assert st.impersonated_brand("GTBank <info@gtbankuk.example>") == "gtbank"
+    assert st.impersonated_brand("Zenith Bank <info@zenith-bank.example>") == "zenith bank"
+
+
+def test_extra_brands_decide_the_verdict_only_when_on(client, on):
+    scan = {
+        "raw_text": WORDS,
+        "sender_email": "contact@cotisations-info.example",
+        "sender_name": "URSSAF",
+    }
+    off = post(client, **scan)
+    assert off["verdict"] == "safe" and off["sender_auth"]["impersonation"] is None
+    on("EXTRA_BRANDS")
+    res = post(client, **scan)
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["confident_sender"]
+    assert res["sender_auth"]["impersonation"]["brand"] == "urssaf"
+
+
+def test_extra_brands_also_feed_the_rules_that_read_a_domain(on):
+    assert st.brand_in_domain("doctolib-rdv.example") is None
+    assert cr.shown_domain("Sign in at revolut.com") == ""
+    on("EXTRA_BRANDS")
+    assert st.brand_in_domain("doctolib-rdv.example") == "doctolib"
+    assert st.brand_in_domain("doctolib.fr") is None
+    assert cr.shown_domain("Sign in at revolut.com") == "revolut.com"
+
+
+# TEXT_MAX_LENGTH
+def test_text_max_length_is_a_number_of_tokens_up_to_512(monkeypatch):
+    for value, expected in (
+        ("512", 512),
+        ("384", 384),
+        ("0", 0),
+        ("", 0),
+        ("9999", 512),
+        ("-5", 0),
+        ("many", 0),
+        ("1.5", 0),
+    ):
+        monkeypatch.setenv("SOME_LENGTH", value)
+        assert settings._tokens("SOME_LENGTH", 512) == expected, value
+    monkeypatch.delenv("SOME_LENGTH")
+    assert settings._tokens("SOME_LENGTH", 512) == 0
+
+
+def test_text_max_length_off_the_models_own_number_is_used(tmp_path):
+    assert tm.read_meta(tmp_path)["max_length"] == settings.MAX_LEN == 256
+    (tmp_path / tm.META_FILE).write_text('{"max_length": 128, "temperature": 1.3}')
+    assert tm.read_meta(tmp_path)["max_length"] == 128
+
+
+def test_text_max_length_on_replaces_the_models_number(tmp_path, on):
+    on("TEXT_MAX_LENGTH", 512)
+    assert tm.read_meta(tmp_path)["max_length"] == 512
+    (tmp_path / tm.META_FILE).write_text('{"max_length": 128, "temperature": 1.3}')
+    meta = tm.read_meta(tmp_path)
+    assert meta["max_length"] == 512 and meta["temperature"] == 1.3

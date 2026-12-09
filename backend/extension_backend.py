@@ -40,10 +40,11 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import getaddresses, parseaddr
 from typing import Annotated, Any
 
+import candidate_rules
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -433,6 +434,15 @@ def _subject_hint(v):
 _Subject = Annotated[str | None, BeforeValidator(_subject_hint)]
 
 
+class LinkText(BaseModel):
+    """A link whose visible text is itself an address: that text and the target."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    text: Annotated[str, _first(200)]
+    url: Annotated[str, _first(2048)]
+
+
 class ClientContext(BaseModel):
     """Hints from the mail page. They can only change the caller's own result.
 
@@ -441,7 +451,10 @@ class ClientContext(BaseModel):
     "attachment" for an attached .eml), link_urls, hidden_link_urls,
     thread_messages and, from the automatic scan, auto_scan. Outlook sends
     origin, subject, outlook_internal, org_domain, the two link lists and
-    thread_messages.
+    thread_messages. Both send link_texts when a link is shown as an
+    address that is not its target, and Gmail sends attachment_exts; the
+    server only reads those two when DECEPTIVE_LINK_TEXT_RULE or
+    RISKY_ATTACHMENT_NAME_RULE is on.
 
     Unknown keys are ignored, so an extension can send a new hint before
     the server knows it. The flags must be real booleans: "true" or 1 is
@@ -464,6 +477,9 @@ class ClientContext(BaseModel):
     link_urls: _LinkList = None
     hidden_link_urls: _LinkList = None
     thread_messages: int | None = Field(None, ge=0, le=1_000_000)
+    link_texts: Annotated[list[LinkText] | None, _first(20)] = None
+    # The end of each attachment's name: "pdf", or "pdf.exe".
+    attachment_exts: Annotated[list[Annotated[str, _first(49)]] | None, _first(20)] = None
 
 
 class ParentEmail(BaseModel):
@@ -698,7 +714,31 @@ DETECTION_CANDIDATES = (
     "URL_SHORTENER_SIGNAL",
     "INBOX_CLOUD_LINK_RULE",
     "TEXT_HEAD_TAIL",
+    "HIGH_ABUSE_TLD_RULE",
+    "BRAND_IN_LINK_RULE",
+    "DECEPTIVE_LINK_TEXT_RULE",
+    "INLINE_QR_RULE",
+    "USER_CONTENT_LINK_RULE",
+    "RISKY_ATTACHMENT_NAME_RULE",
+    "ALIGNED_IGNORES_FOOTER_LINKS",
+    "FREE_REPLY_TO_RULE",
+    "EXTRA_BRANDS",
+    "TEXT_MAX_LENGTH",
 )
+
+
+# The candidates that read something more in the email for /analyse.
+_REQUEST_RULES = (
+    "BRAND_IN_LINK_RULE",
+    "DECEPTIVE_LINK_TEXT_RULE",
+    "HIGH_ABUSE_TLD_RULE",
+    "USER_CONTENT_LINK_RULE",
+    "RISKY_ATTACHMENT_NAME_RULE",
+)
+
+
+def _candidate_rules_on() -> bool:
+    return any(getattr(settings, name) for name in _REQUEST_RULES)
 
 
 def detection_candidates() -> list[str]:
@@ -1079,6 +1119,58 @@ def _auth_source(headers: dict[str, str]) -> str:
     return "headers" if auth_header else "none"
 
 
+@dataclass
+class _Candidates:
+    """What the candidate rules that are on found in one email.
+
+    With every setting off this is empty: nothing is read or computed,
+    and `shown` adds no field to the response.
+    """
+
+    strong_link: bool = False
+    high_abuse_tld: bool = False
+    user_content_link: bool = False
+    risky_attachment: str = ""
+    shown: dict[str, Any] = field(default_factory=dict)
+
+
+def _candidates(
+    urls: list[str],
+    headers: dict[str, str],
+    raw_bytes: bytes | None,
+    ctx: dict[str, Any],
+    aligned: int,
+    path: settings.TrustPath,
+) -> _Candidates:
+    """Run the candidate rules whose setting is on (candidate_rules.py)."""
+    found = _Candidates()
+    if settings.BRAND_IN_LINK_RULE:
+        brand = candidate_rules.brand_in_links(urls)
+        found.strong_link = bool(brand)
+        found.shown["brand_in_link"] = brand
+    if settings.DECEPTIVE_LINK_TEXT_RULE:
+        pairs = candidate_rules.client_link_texts(ctx.get("link_texts"))
+        if raw_bytes:
+            pairs += candidate_rules.eml_link_texts(raw_bytes)
+        deceptive = bool(candidate_rules.deceptive_link_texts(pairs))
+        found.strong_link = found.strong_link or deceptive
+        found.shown["deceptive_link_text"] = deceptive
+    if settings.HIGH_ABUSE_TLD_RULE and path.name == "default":
+        found.high_abuse_tld = candidate_rules.high_abuse_tld(
+            urls, aligned, headers.get("from", "")
+        )
+    if settings.USER_CONTENT_LINK_RULE:
+        found.user_content_link = candidate_rules.user_page_link(urls)
+    if settings.RISKY_ATTACHMENT_NAME_RULE:
+        names = candidate_rules.names_from_extensions(ctx.get("attachment_exts"))
+        if raw_bytes:
+            names += candidate_rules.eml_attachment_names(raw_bytes)
+        flags = candidate_rules.risky_attachment_names(names)
+        found.risky_attachment = candidate_rules.attachment_risk(flags)
+        found.shown["risky_attachments"] = flags
+    return found
+
+
 @app.post("/analyse")
 @_rate_limited(RATE_LIMIT_ANALYSE)
 async def analyse(request: Request, req: AnalyseRequest):
@@ -1101,6 +1193,12 @@ async def analyse(request: Request, req: AnalyseRequest):
     if not body:
         raise HTTPException(400, "Could not extract any text from this email.")
     ctx = _sent(req.client_context)
+    qr_links: list[str] | None = None
+    if settings.INLINE_QR_RULE and raw_bytes:
+        # First in the list: a QR code is there to be scanned, and the
+        # links after the hundredth are not kept.
+        qr_links = await run_in_threadpool(candidate_rules.inline_qr_urls, raw_bytes)
+        urls = rank_links(qr_links, Ranked(urls))
 
     s = await _score(body, urls, headers, raw_bytes, ctx, _client_ip(request))
     who = _sender(body, headers, ctx, s.auth_signal.get("auth", {}))
@@ -1120,6 +1218,23 @@ async def analyse(request: Request, req: AnalyseRequest):
     links = link_profile(urls, headers.get("from", ""))
     if settings.INBOX_CLOUD_LINK_RULE and path == settings.PATH_INBOX_SOFT:
         path = settings.PATH_INBOX_SOFT_CLOUD
+    path = fusion.with_candidates(
+        path, [name for name in fusion.CANDIDATE_SIGNS if getattr(settings, name)]
+    )
+    # Reading the links' texts and the attachment names of a large .eml
+    # is CPU work; with every candidate off the call does nothing.
+    found = (
+        await run_in_threadpool(_candidates, urls, headers, raw_bytes, ctx, links["aligned"], path)
+        if _candidate_rules_on()
+        else _Candidates()
+    )
+    if settings.FREE_REPLY_TO_RULE:
+        free_reply = candidate_rules.free_reply_to(headers)
+        found.shown["free_reply_to"] = free_reply
+        if free_reply and text_used and s.p_text >= CRYPTO_LINK_TEXT_MIN:
+            s.p_meta = min(1.0, s.p_meta + settings.FREE_REPLY_TO_WEIGHT)
+    if qr_links is not None:
+        found.shown["inline_qr_urls"] = qr_links
     verdict = fusion.decide_email(
         s.p_text,
         s.p_url,
@@ -1127,10 +1242,13 @@ async def analyse(request: Request, req: AnalyseRequest):
         text_used=text_used,
         path=path,
         rep=s.rep,
-        strong_link=structured_agents.strong_link_sign(urls),
+        strong_link=structured_agents.strong_link_sign(urls) or found.strong_link,
         text_override=text_model.override_threshold(),
         links_elsewhere=CRYPTO_LINK_RULE and links_elsewhere_only(links),
         cloud_file_link=links["cloud"] > 0,
+        high_abuse_tld=found.high_abuse_tld,
+        user_content_link=found.user_content_link,
+        risky_attachment=found.risky_attachment,
     )
     # Tell the interface when the link rule lifted the signed-sender
     # discount, since it shows a DKIM-signed or DMARC-verified badge next
@@ -1173,6 +1291,8 @@ async def analyse(request: Request, req: AnalyseRequest):
         "agents": _agents_block(s, body, urls, meta_checked),
         "auth_source": _auth_source(headers),
         "cached": False,
+        # Fields of the candidate rules that are on; none by default.
+        **found.shown,
     }
     if s.cacheable:
         # Cache a safe verdict on an email with links for an hour at most, so
