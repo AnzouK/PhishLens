@@ -693,6 +693,8 @@ def analyse_ooxml(raw: bytes, filename: str) -> dict[str, Any]:
         infos = zf.infolist()
         if len(infos) > MAX_ZIP_ENTRIES:
             raise ValueError("Office document has too many parts to analyse safely.")
+        # The declared sizes are enough: zipfile never returns more than
+        # the declared size of a member, it stops there and fails the CRC.
         if sum(i.file_size for i in infos) > MAX_UNCOMPRESSED_TOTAL:
             raise ValueError(
                 "Office document expands beyond the safe size limit (possible zip bomb)."

@@ -423,8 +423,17 @@ def _analyse_listing(
         except _NotExtracted:
             data_by_name = {}
             add("inner_files_not_extracted")
+        # _choose_inner trusted the sizes of the listing. Count what was
+        # really read: once that passes the total, the listing lied and
+        # the rest is left alone.
+        read_total = 0
         for name in chosen:
             data = data_by_name.get(name)
+            if data is not None:
+                read_total += len(data)
+                if read_total > MAX_TOTAL_INNER:
+                    add("oversized_inner_file")
+                    break
             res = _inner_result(inner, data, name) if data is not None else None
             if res is None:
                 continue

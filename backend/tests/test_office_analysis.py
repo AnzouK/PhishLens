@@ -204,3 +204,25 @@ class TestLegacy:
     def test_clean_legacy_file(self):
         r = analyse_attachment(b64(self.ole(b"just text")), filename="notes.doc")
         assert r["notable_features"] == ["legacy_office_format"]
+
+
+def test_part_larger_than_declared_is_not_read_past_its_size():
+    # The total is checked on the sizes the ZIP declares. That is enough
+    # because Python's zipfile never returns more than the declared size
+    # of a member (it stops there and fails the CRC check), so a header
+    # that lies cannot make the reader inflate more than the total.
+    raw = bytearray(docx(para("A" * 500_000)))
+    name = b"word/document.xml"
+    for sig, size_at, name_at in ((b"PK\x03\x04", 22, 30), (b"PK\x01\x02", 24, 46)):
+        i = raw.find(sig)
+        while i >= 0 and raw[i + name_at : i + name_at + len(name)] != name:
+            i = raw.find(sig, i + 4)
+        assert i >= 0
+        raw[i + size_at : i + size_at + 4] = (100).to_bytes(4, "little")
+    with zipfile.ZipFile(io.BytesIO(bytes(raw))) as zf:
+        assert zf.getinfo("word/document.xml").file_size == 100
+        assert office._read_part(zf, "word/document.xml", []) is None
+        with pytest.raises(zipfile.BadZipFile), zf.open("word/document.xml") as fh:
+            fh.read(office.MAX_PART_BYTES + 1)
+    doc = office.analyse_ooxml(bytes(raw), "a.docx")
+    assert "A" * 200 not in doc["extracted_text"]

@@ -261,3 +261,64 @@ def test_without_libraries_rar_and_7z_stay_uninspectable(monkeypatch):
     ):
         r = analyse_attachment(b64(raw), filename=name)
         assert r["notable_features"] == ["uninspectable_archive"]
+
+
+def _declare_size(raw: bytes, size: int) -> bytes:
+    """The same ZIP with `size` written as the uncompressed size of its
+    first member, in the local and the central header."""
+    out = bytearray(raw)
+    for sig, off in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        i = out.find(sig)
+        out[i + off : i + off + 4] = size.to_bytes(4, "little")
+    return bytes(out)
+
+
+class TestSizesReallyRead:
+    def test_zip_member_larger_than_declared_is_not_read_past_its_size(self):
+        # Python's zipfile stops at the declared size and then fails the
+        # CRC check: a header that lies cannot make the reader inflate more.
+        raw = _declare_size(make_zip({"big.txt": b"A" * 2_000_000}), 100)
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            assert zf.infolist()[0].file_size == 100
+            with pytest.raises(zipfile.BadZipFile), zf.open("big.txt") as fh:
+                assert len(fh.read(archives.MAX_INNER_BYTES)) <= 100
+        doc = archives.analyse_zip(raw, "a.zip", inner=lambda data, name: {"extracted_text": "x"})
+        assert doc["inner_files"] == []
+
+    def test_total_counts_the_bytes_read_not_the_listing(self, monkeypatch):
+        # a 7z or RAR listing that declares small files and delivers big ones
+        monkeypatch.setattr(archives, "MAX_TOTAL_INNER", 1000)
+        entries = [archives._Entry(f"{i}.txt", 10, 10, False) for i in range(4)]
+        seen = []
+
+        def inner(data, name):
+            seen.append(name)
+            return {"extracted_text": name}
+
+        doc = archives._analyse_listing(
+            b"x" * 100,
+            "a.7z",
+            "7z",
+            entries,
+            False,
+            lambda names: {n: b"A" * 400 for n in names},
+            inner,
+        )
+        assert seen == ["0.txt", "1.txt"]  # the third one passes 1000 bytes
+        assert "oversized_inner_file" in doc["notable_features"]
+        assert [f["filename"] for f in doc["inner_files"]] == seen
+
+    def test_honest_listing_is_read_in_full(self, monkeypatch):
+        monkeypatch.setattr(archives, "MAX_TOTAL_INNER", 1000)
+        entries = [archives._Entry(f"{i}.txt", 300, 300, False) for i in range(3)]
+        doc = archives._analyse_listing(
+            b"x" * 1000,
+            "a.7z",
+            "7z",
+            entries,
+            False,
+            lambda names: {n: b"A" * 300 for n in names},
+            lambda data, name: {"extracted_text": name},
+        )
+        assert len(doc["inner_files"]) == 3
+        assert "oversized_inner_file" not in doc["notable_features"]
