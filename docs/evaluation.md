@@ -28,7 +28,12 @@ email), so a run resumes and can be published. `--sample N` always picks
 the same N emails per label, `--exclude` leaves out the emails of
 earlier runs, and `--show-errors` lists the misses on your machine only.
 Run it against your own server, because PhishLens Cloud is rate-limited
-and its Safe Browsing quota is shared.
+and its Safe Browsing quota is shared. If that server has a Safe
+Browsing key, start it with `GSB_CLIENT_HOURLY=0`: the benchmark is one
+client, and past 150 links in an hour its emails would be scored without
+Safe Browsing ([configuration](operations.md#configuration)). The script
+reads `/reputation/stats` before and after the run and warns when links
+were left out.
 
 The phishing side comes from
 [phishing_pot](https://github.com/rf-peixoto/phishing_pot) (real `.eml`

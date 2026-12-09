@@ -13,6 +13,11 @@ a 95% Wilson confidence interval.
         --legit my-public-legit.mbox \\
         --since 2026-01-01 --sample 500 --server http://127.0.0.1:8000 --markdown
 
+A server with a Safe Browsing key should run with GSB_CLIENT_HOURLY=0:
+the benchmark is a single client, and past its hourly budget its emails
+would be scored without Safe Browsing. The script warns when that
+happened.
+
 It measures the whole system (text model, links, sender checks, threat
 intelligence), not one model. Every answer is kept in --cache (JSON
 lines: a hash of the email, the label, the result; never the email), so
@@ -83,6 +88,29 @@ def analyse(server: str, raw: bytes, timeout: float = 60) -> dict:
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())
+
+
+def budget_skips(server: str, timeout: float = 10) -> int | None:
+    """Links the server left out of Safe Browsing because a client had
+    spent its hourly budget (GSB_CLIENT_HOURLY), as counted by
+    /reputation/stats. None when the server does not say."""
+    try:
+        with urllib.request.urlopen(server.rstrip("/") + "/reputation/stats", timeout=timeout) as r:
+            stats = json.loads(r.read())
+        return int(stats["gsb"]["client_budget"]["links_not_sent"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def budget_warning(before: int | None, after: int | None) -> str:
+    """What to print when the run itself went over the budget."""
+    if before is None or after is None or after <= before:
+        return ""
+    return (
+        f"WARNING: the server left {after - before} links out of Safe Browsing during this run "
+        "(hourly budget per client). Those emails were scored without it: start the server "
+        "with GSB_CLIENT_HOURLY=0, delete the cache file and run again."
+    )
 
 
 def load_cache(path: Path) -> dict[str, dict]:
@@ -433,7 +461,11 @@ def main() -> None:
     args = ap.parse_args()
     if not (args.phishing or args.legit):
         ap.error("give --phishing and/or --legit")
+    skipped_before = budget_skips(args.server)
     results = run(args)
+    warning = budget_warning(skipped_before, budget_skips(args.server))
+    if warning:
+        print(warning, file=sys.stderr)
     if args.domain_age:
         add_domain_ages(args, results)
     if args.link_profile:

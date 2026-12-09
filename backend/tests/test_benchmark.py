@@ -267,3 +267,42 @@ def test_export_keeps_scores_not_content(tmp_path):
     )
     rows = exp.read([str(cache)], "phishing")
     assert rows == {"a1": {"id": "a1", "label": "phishing", "verdict": "phishing", "score": 0.9}}
+
+
+def test_budget_skips_are_read_from_the_stats(monkeypatch):
+    import io
+    import json
+
+    answers = iter(
+        [
+            json.dumps({"gsb": {"client_budget": {"per_hour": 150, "links_not_sent": 4}}}),
+            json.dumps({"gsb": {"enabled": False}}),
+            "not json",
+        ]
+    )
+    asked = []
+
+    def urlopen(url, timeout=None):
+        asked.append(url)
+        return io.BytesIO(next(answers).encode())
+
+    monkeypatch.setattr(bm.urllib.request, "urlopen", urlopen)
+    assert bm.budget_skips("http://127.0.0.1:8000/") == 4
+    assert asked == ["http://127.0.0.1:8000/reputation/stats"]
+    assert bm.budget_skips("http://127.0.0.1:8000") is None  # Safe Browsing is off
+    assert bm.budget_skips("http://127.0.0.1:8000") is None
+
+    def down(url, timeout=None):
+        raise OSError("refused")
+
+    monkeypatch.setattr(bm.urllib.request, "urlopen", down)
+    assert bm.budget_skips("http://127.0.0.1:8000") is None
+
+
+def test_budget_warning_only_when_the_run_went_over():
+    assert bm.budget_warning(None, None) == ""
+    assert bm.budget_warning(None, 12) == ""
+    assert bm.budget_warning(3, None) == ""
+    assert bm.budget_warning(3, 3) == ""
+    msg = bm.budget_warning(3, 45)
+    assert "42 links" in msg and "GSB_CLIENT_HOURLY=0" in msg

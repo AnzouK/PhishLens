@@ -76,7 +76,7 @@ under it add the details where there are some.
 | I4 | `/metrics` and `/reputation/stats` revealing traffic and quota use | B2 | Counts only, and `/metrics` is never reachable on PhishLens Cloud. | Mitigated |
 | I5 | Personal data the redaction missed in a report | B6 | Redaction twice, then a preview the user edits and confirms. | Partially mitigated (redaction is rule-based) |
 | I6 | An API key written to the logs inside an error | B3 | Intel client errors are logged by type and status only. | Mitigated |
-| D1 | Request flooding, or burning the 10k/day Safe Browsing quota | B2 | Per-IP rate limits and a tracked quota with a safety buffer. | Partially mitigated (see R6) |
+| D1 | Request flooding, or burning the 10k/day Safe Browsing quota | B2 | Per-IP rate limits, a tracked quota with a safety buffer, an hourly Safe Browsing budget per client and a cap on heavy requests running at once. | Partially mitigated (see R6) |
 | D2 | Oversized or malformed attachments exhausting CPU or memory | B2 | A 10 MB cap and limits on pages, OCR time and Office part sizes. | Mitigated |
 | D3 | ReDoS through crafted headers or URLs | B1, B2 | CodeQL `py/polynomial-redos` is on and its three findings are fixed. | Mitigated |
 | D4 | Intel APIs slow or down | B3 | A 3 s timeout per tier, failing open to "no hit". | Mitigated |
@@ -167,7 +167,16 @@ quota is tracked in the process with a 500-request buffer; the count
 restarts with the instance, so after a scale to zero it can undercount
 that day's use. A link Safe Browsing did not check is never cached as
 clean, so an exhausted quota falls back to the other sources without
-storing wrong verdicts.
+storing wrong verdicts. One client (the address the rate limits use) may
+send 150 links an hour to Safe Browsing (`GSB_CLIENT_HOURLY`); past it
+that client's links go to the other sources only, its answers are not
+cached, they say how many links were left out, and the clients then do
+not show "links checked". So one address can spend at most 3,600 of the
+day's lookups, and only on its own scans. Explanations and attachment
+analyses are the costly requests: one process runs two of each at a time
+(`MAX_CONCURRENT_EXPLAIN`, `MAX_CONCURRENT_ATTACHMENT`) and answers 503
+with `Retry-After` to one more instead of queueing it. Both limits are
+per address or per process, so many addresses still add up (R6).
 
 D2. Files are checked by their magic bytes and unsupported types are
 rejected with 400. OCR stops after 3 pages with a 10 s timeout each,

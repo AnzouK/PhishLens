@@ -64,10 +64,19 @@ backend address is written in the function, and the Pages variable
 `BACKEND_ORIGIN` overrides it. The extension and the website only ever call
 `https://phishlens.dev`.
 
-To change the proxy secret, add a new version of `proxy-secret`, put the
-same value in Pages (`npx wrangler pages secret put PROXY_SECRET`), then
-deploy a new Cloud Run revision. Until both sides match, phishlens.dev
-answers 403.
+To change the proxy secret without a moment of 403, use the
+comma-separated list `PROXY_SECRET` accepts (see Configuration):
+
+1. add a version of `proxy-secret` that holds both values, `old,new`,
+   and deploy a Cloud Run revision: the backend accepts either;
+2. put the new value alone in Pages
+   (`npx wrangler pages secret put PROXY_SECRET`) and deploy the site:
+   the function now sends the new one;
+3. add a version of `proxy-secret` with the new value alone and deploy
+   a revision again: the old secret stops working.
+
+Replacing the value in one step on each side also works, but until both
+sides match phishlens.dev answers 403.
 
 At most one instance runs, so the rate limits, the Safe Browsing quota
 counter and the result cache, all kept in memory, stay exact. They start
@@ -251,7 +260,7 @@ instance's memory, exactly like the download it replaces.
 | `GSB_API_KEY` | empty | Google Safe Browsing; that source is off without it |
 | `REPUTATION_ENABLE_GSB` / `_PHISHTANK` / `_URLHAUS` / `_DBL` | `1` | Each threat-intel source |
 | `GSB_MAX_PER_SCAN` | `30` | Links of one scan sent to Safe Browsing, one per host first; the daily quota is shared by every user |
-| `GSB_CLIENT_HOURLY` | `150` | Links one client (the IP address the rate limits use) may send to Safe Browsing per hour; past it that client's links go to the other sources only and are not cached as clean. `0` removes the budget. Counted in `/reputation/stats` (`gsb.client_budget`) |
+| `GSB_CLIENT_HOURLY` | `150` | Links one client (the IP address the rate limits use) may send to Safe Browsing per hour; past it that client's links go to the other sources only and are not cached as clean. `0` removes the budget, which a server fed by a single client needs: a `scripts/benchmark.py` run or a load test with a Safe Browsing key would otherwise be scored without Safe Browsing after its first 150 links. Counted in `/reputation/stats` (`gsb.client_budget`) |
 | `URLHAUS_MAX_PER_SCAN` | `20` | Links of one scan looked up in URLhaus (one HTTP request each, 8 at a time), in the same order; the Spamhaus DBL is asked once per host |
 | `PHISHTANK_API_KEY` / `PHISHTANK_REFRESH_S` | empty / 6 h | Without a key PhishTank allows few downloads a day; the last good feed is kept on disk and reused at start |
 | `REPUTATION_CACHE_DB` | `~/.cache/phishlens/reputation.db` | URL verdicts, kept 24 h; put it in the data volume |
@@ -261,7 +270,7 @@ instance's memory, exactly like the download it replaces.
 | `MODEL_CACHE_DIR` / `AGENTS_CACHE_DIR` | empty | Folders to copy the text model and the agents from at startup instead of downloading them; see [Start without Hugging Face](#start-without-hugging-face) |
 | `AGENTS_ALLOW_PICKLE` | `0` | `1` also loads pickle (joblib) agents, which run code when loaded; only for an old local copy never converted to skops (`scripts/convert_agents_to_skops.py`). Deprecated: it will be removed in the next major version, and the server logs a warning at startup while it is on |
 | `RATE_LIMIT_ANALYSE` | `30/minute` | Per IP; also `RATE_LIMIT_ATTACHMENT`, `RATE_LIMIT_EXPLAIN`, `RATE_LIMIT_FEEDBACK` |
-| `MAX_CONCURRENT_EXPLAIN` / `MAX_CONCURRENT_ATTACHMENT` | `2` / `2` | Explanations and attachment analyses one process runs at a time, whoever asks; one more gets `503` with `Retry-After: 5` at once instead of queueing. `0` removes the limit |
+| `MAX_CONCURRENT_EXPLAIN` / `MAX_CONCURRENT_ATTACHMENT` | `2` / `2` | Explanations and attachment analyses one process runs at a time, whoever asks; one more gets `503` with `Retry-After: 5` at once instead of queueing. `0` removes the limit. The defaults suit the 2 vCPU of PhishLens Cloud; on a machine with more cores raise both (about half the cores each is a safe start), or users get `503` while cores sit idle |
 | `RATE_LIMIT_DEFAULT` | `60/minute` | Per IP, for the routes without a limit of their own (`/`, `/reputation/stats`); `/health` is never limited |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Read by uvicorn: the reverse proxy's address, whose `X-Forwarded-For` gives the client's. If the access log (`docker logs phishlens`) shows one private address for every request (the proxy's), set it to that address's Docker network (`172.18.0.0/16`: the container's address can change at restart), or the rate limits apply to all users together |
 | `PROXY_SECRET` | empty | Shared with the reverse proxy (the phishlens.dev Pages Function); when set, a request without the header `X-PhishLens-Proxy` carrying it gets 403, `/health` included, so the host's own address cannot be called directly with a forged `X-Forwarded-For`. Several secrets separated by commas are all accepted, to change the secret without downtime: add the new one here, change it in the proxy, then remove the old one (a secret cannot contain a comma). Leave it empty on a self-hosted server |
@@ -366,7 +375,9 @@ script, and copy the file back.
 mostly, `.eml` and attachment scans). Run it against a throwaway
 container with the rate limits lifted, threat intel off and the result
 cache off (`RESULT_CACHE_TTL=0`). Otherwise it measures the limiter, the
-intel APIs or the cache. Never aim it at someone else's server.
+intel APIs or the cache. With more than a few users also raise
+`MAX_CONCURRENT_EXPLAIN` and `MAX_CONCURRENT_ATTACHMENT` (or set them to
+`0`), or part of the answers are the `503` of that limit. Never aim it at someone else's server.
 
 ```bash
 docker run --rm --network host -v "$PWD":/mnt/locust locustio/locust \
