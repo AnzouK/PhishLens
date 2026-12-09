@@ -52,6 +52,21 @@ backend share one version number.
   second reading of long texts (`TEXT_HEAD_TAIL`). None changes a
   verdict until it is switched on, which waits for a benchmark on real
   mail. `/health` lists the ones that are on.
+- Ten more detection rules proposed by the external audit, behind
+  settings and all off like the six above: `HIGH_ABUSE_TLD_RULE`,
+  `BRAND_IN_LINK_RULE`, `DECEPTIVE_LINK_TEXT_RULE`, `INLINE_QR_RULE`,
+  `USER_CONTENT_LINK_RULE`, `RISKY_ATTACHMENT_NAME_RULE`,
+  `ALIGNED_IGNORES_FOOTER_LINKS`, `FREE_REPLY_TO_RULE`, `EXTRA_BRANDS`
+  and `TEXT_MAX_LENGTH`. The table of `docs/operations.md` ("Detection
+  candidates") says what each one changes and what to measure before
+  switching it on. With all of them off, the answers of the server are
+  those of before, field for field. `TEXT_HEAD_TAIL` leaves four tokens
+  free between its two pieces instead of one.
+- The extension sends two optional hints those rules can read:
+  the links shown as an address that is not their target
+  (`link_texts`), and in Gmail the extension of each attachment's name
+  (`attachment_exts`: `pdf`, never the name). The privacy policy lists
+  the second.
 - `scripts/benchmark.py` warns when the server left links out of Safe
   Browsing during the run because of the budget per client; such a
   server should run with `GSB_CLIENT_HOURLY=0`. It also warns when Safe
