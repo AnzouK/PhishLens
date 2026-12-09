@@ -519,10 +519,16 @@ def _purge_expired_caches() -> None:
 @app.api_route("/health", methods=["GET", "HEAD"])
 @_not_rate_limited
 def health():
-    """Report liveness, version and which agents run a trained model."""
+    """Report liveness, version and which agents run a trained model.
+
+    The status is "starting" until the text model is loaded. The HTTP code
+    stays 200 either way: the keep-warm job and uptime monitors that only
+    look at the code would otherwise record failures during a start, and
+    the version is useful to read even then.
+    """
     _purge_expired_caches()
     return {
-        "status": "ok",
+        "status": "ok" if text_model.STATE else "starting",
         "version": VERSION,
         "agents": {
             "text": "model" if text_model.STATE else "not_loaded",

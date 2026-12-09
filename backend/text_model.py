@@ -283,7 +283,23 @@ def _load_from(model_dir: Path, device: str, dtype):
     tok = _load_tokenizer(model_dir)
     model = AutoModelForSequenceClassification.from_pretrained(str(model_dir), torch_dtype=dtype)
     model.to(device).eval()
-    return tok, model, read_meta(model_dir)
+    meta = read_meta(model_dir)
+    _warm_up(tok, model, device, meta)
+    return tok, model, meta
+
+
+def _warm_up(tok, model, device: str, meta: dict[str, Any]) -> None:
+    """Score one short text before the model is put in service.
+
+    Weights can load and still be unusable (wrong shapes, a damaged
+    tensor), and the first PyTorch call is much slower than the next
+    ones: better to find out, and pay for it, at startup than on the
+    first email. It runs inside _load_from so that a failure counts as a
+    load failure, and a copy from the cache is replaced by a download.
+    """
+    probs = _proba(tok, model, device, meta, ["PhishLens warm-up: please verify your account."])
+    if probs.shape != (1, 2) or not np.isfinite(probs).all():
+        raise ValueError(f"warm-up inference returned {probs.tolist()!r}")
 
 
 def load() -> None:
@@ -350,12 +366,15 @@ def predict_proba_batch(texts: list[str], clean: bool = True) -> np.ndarray:
     """N x 2 array of [P(safe), P(phishing)] (the shape LIME expects).
     `clean`: invisible characters removed first (the text as shown);
     otherwise each run of them is cut to one (the text as written)."""
+    texts = [without_invisible(t) if clean else collapse_invisible(t) for t in texts]
+    return _proba(STATE["tokenizer"], STATE["model"], STATE["device"], _meta(), texts)
+
+
+def _proba(tok, model, device: str, meta: dict[str, Any], texts: list[str]) -> np.ndarray:
+    """Run the model on texts whose invisible characters are already handled."""
     import torch
     import torch.nn.functional as F
 
-    tok, model, device = STATE["tokenizer"], STATE["model"], STATE["device"]
-    meta = _meta()
-    texts = [without_invisible(t) if clean else collapse_invisible(t) for t in texts]
     texts = [normalize_text(t) for t in texts] if meta["normalize"] else texts
     inputs = tok(
         texts,

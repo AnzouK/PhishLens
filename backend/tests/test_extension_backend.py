@@ -170,10 +170,19 @@ class TestHeuristicAgents:
 
 # Simple endpoints
 class TestSimpleEndpoints:
-    def test_health(self, client):
+    def test_health_says_starting_until_the_model_is_loaded(self, client, monkeypatch):
+        # 200 either way: the keep-warm job only looks at the code
+        monkeypatch.setattr(tm, "STATE", {})
         r = client.get("/health")
         assert r.status_code == 200
-        assert r.json()["status"] == "ok"
+        assert r.json()["status"] == "starting"
+        assert r.json()["agents"]["text"] == "not_loaded" and r.json()["version"]
+
+    def test_health_says_ok_once_the_model_is_loaded(self, client, monkeypatch):
+        monkeypatch.setattr(tm, "STATE", {"meta": {}, "source": "owner/model", "name": "m"})
+        r = client.get("/health")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok" and r.json()["agents"]["text"] == "model"
 
     def test_health_answers_head(self, client):
         # uptime monitors probe with HEAD; a 405 shows the server as down
@@ -1095,7 +1104,7 @@ class TestGmailSignedByAlignment:
 class TestAgentProvenance:
     def test_health_lists_agent_sources(self, client):
         h = client.get("/health").json()
-        assert h["status"] == "ok"
+        assert h["status"] in {"ok", "starting"}
         assert set(h["agents"]) == {"text", "url", "metadata"}
         assert h["agents"]["url"] in {"model", "rules"}
         assert h["version"]

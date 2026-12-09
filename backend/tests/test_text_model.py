@@ -71,6 +71,31 @@ class FakeModel:
         )
 
 
+class LoadedFake:
+    """What from_pretrained returns in the load() tests: it stands for the
+    tokenizer and for the model, and answers the warm-up inference.
+    `nan`: weights that load but give no usable score."""
+
+    def __init__(self, nan: bool = False):
+        self.nan = nan
+        self.warm_ups = 0
+
+    def to(self, _device):
+        return self
+
+    def eval(self):
+        return self
+
+    def __call__(self, *args, **kw):
+        if args:  # called as a tokenizer
+            return FakeTokenizer()(*args, **kw)
+        self.warm_ups += 1
+        out = FakeModel()(**kw)
+        if self.nan:
+            out.logits = FakeTensor(np.full((1, 2), np.nan))
+        return out
+
+
 @pytest.fixture
 def loaded(fake_torch, monkeypatch):
     monkeypatch.setattr(
@@ -123,7 +148,7 @@ def test_load_uses_a_local_checkpoint(tmp_path, fake_torch, monkeypatch):
         @classmethod
         def from_pretrained(cls, path, **kw):
             calls[cls.__name__] = (path, kw)
-            return types.SimpleNamespace(to=lambda d: types.SimpleNamespace(eval=lambda: None))
+            return LoadedFake()
 
     transformers = types.ModuleType("transformers")
     transformers.AutoTokenizer = type("AutoTokenizer", (Auto,), {})
@@ -144,6 +169,8 @@ def test_load_uses_a_local_checkpoint(tmp_path, fake_torch, monkeypatch):
     text_model.load()
     assert text_model.STATE["device"] == "cpu" and text_model.STATE["lime"] == "explainer"
     assert calls["AutoModelForSequenceClassification"][1]["torch_dtype"] == "float32"
+    # one inference ran before the model was put in service
+    assert text_model.STATE["model"].warm_ups == 1
     text_model.unload()
     assert text_model.STATE == {}
 
@@ -158,7 +185,7 @@ def _checkpoint(folder, weights):
 @pytest.fixture
 def cache_start(tmp_path, fake_torch, monkeypatch):
     """load() with a model cache, a transformers that refuses weights
-    starting with "bad", and a Hugging Face stand-in that records its
+    starting with "bad" and loads "odd!" ones that then give no score, and a Hugging Face stand-in that records its
     calls and writes the weights given in `hub.weights`."""
     repo, sha, name = (
         "owner/model",
@@ -177,7 +204,9 @@ def cache_start(tmp_path, fake_torch, monkeypatch):
         def from_pretrained(cls, path, **kw):
             if (Path(path) / "model.safetensors").read_bytes().startswith(b"bad"):
                 raise ValueError("header too large")
-            return types.SimpleNamespace(to=lambda d: types.SimpleNamespace(eval=lambda: None))
+            if (Path(path) / "model.safetensors").read_bytes() == b"odd!":
+                return LoadedFake(nan=True)
+            return LoadedFake()
 
     transformers = types.ModuleType("transformers")
     transformers.AutoTokenizer = Auto
@@ -224,6 +253,26 @@ def test_second_load_failure_after_the_download_goes_up(cache_start):
     with pytest.raises(ValueError, match="header too large"):
         text_model.load()
     assert len(hub.calls) == 1 and text_model.STATE == {}
+
+
+def test_failed_warm_up_of_a_cache_copy_is_replaced_by_a_download(cache_start, caplog):
+    # the weights load, but the first inference gives no usable score
+    hub = cache_start
+    _checkpoint(hub.cache / hub.name, b"odd!")
+    with caplog.at_level(logging.WARNING, logger="phishlens.text_model"):
+        text_model.load()
+    target = hub.local / hub.name
+    assert hub.calls == [str(target)] and "warm-up" in caplog.text
+    assert (target / "model.safetensors").read_bytes() == b"good"
+    assert text_model.STATE["model"].warm_ups == 1
+
+
+def test_failed_warm_up_of_a_local_model_goes_up(cache_start):
+    hub = cache_start
+    _checkpoint(hub.local / hub.name, b"odd!")
+    with pytest.raises(ValueError, match="warm-up"):
+        text_model.load()
+    assert hub.calls == [] and text_model.STATE == {}
 
 
 def test_load_failure_of_a_local_model_goes_up_and_keeps_the_files(cache_start):

@@ -267,9 +267,15 @@ The rest is in `backend/settings.py`.
 ## Observe
 
 `GET /health` reports the version, which agents run a model or rules,
-and the text model with its revision. It only answers `"status":"ok"`
-once the model is loaded, so an uptime monitor that checks for that
-keyword catches a server that is up but not ready.
+and the text model with its revision. The `status` field is `"ok"` once
+the text model is loaded and has scored a test sentence, and `"starting"`
+before that. The HTTP code is 200 in both cases, so that a keep-warm job
+or a monitor that only reads the code does not record failures during a
+start: point an uptime monitor at the keyword `"status":"ok"` to catch a
+server that is up but not ready. In practice the server opens its port
+only after the model is loaded, so `"starting"` is rarely seen. The
+Docker health check of `Dockerfile.local` and `docker-compose.yml` calls
+`/health` too.
 
 `GET /reputation/stats` gives the cache hit rate, the Safe Browsing
 quota left and the PhishTank feed size, refreshed every 30 s.

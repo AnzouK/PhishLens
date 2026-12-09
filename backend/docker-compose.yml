@@ -24,7 +24,7 @@ services:
       FEEDBACK_NOTIFY_CLICK: ${FEEDBACK_NOTIFY_CLICK:-}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/"]
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
       interval: 30s
       timeout: 10s
       retries: 3
