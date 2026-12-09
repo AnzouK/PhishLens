@@ -1,0 +1,372 @@
+"""
+PhishLens: the second set of detection candidates.
+
+Every function here belongs to one setting of settings.py that is off by
+default, and the server only calls it when that setting is on: none of
+this runs on a request otherwise. What each rule changes, its risk and
+what to measure before switching it on are in docs/operations.md
+("Detection candidates").
+
+The readers of a raw .eml at the end parse the message a second time.
+That cost is paid only by a server that switched the rule on, and it
+keeps email_parsing.parse_eml, which every scan uses, as it is.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import logging
+import re
+from email import message_from_bytes, policy
+from typing import Any
+
+from bs4 import BeautifulSoup
+
+from auth_headers import org_domain, sender_domain
+from email_parsing import _MAX_PARSED, absolute_http, without_inline_data
+from known_domains import (
+    FREE_MAIL_DOMAINS,
+    HIGH_ABUSE_TLDS,
+    REDIRECT_HOSTS,
+    USER_PAGE_HOSTS,
+    WELL_KNOWN,
+)
+from link_alignment import TRACKING, ip_host, link_host, well_known_link
+from sender_trust import _brand_owns, _brands, brand_in_domain
+from unicode_text import without_invisible
+
+logger = logging.getLogger("phishlens.candidates")
+
+
+def _on_host(host: str, hosts: frozenset[str]) -> bool:
+    return any(host == h or host.endswith("." + h) for h in hosts)
+
+
+def _tld(host: str) -> str:
+    return host.rsplit(".", 1)[-1] if "." in host else ""
+
+
+# HIGH_ABUSE_TLD_RULE
+def high_abuse_tld(urls: list[str], aligned: int, from_header: str) -> bool:
+    """Return True when the email leans on a top-level domain of HIGH_ABUSE_TLDS.
+
+    Either the sender's own domain is on one, or a link is and no link
+    goes to the sender's domain (`aligned`, from link_profile). A shop on
+    .shop that links to itself from another address of its own is the
+    first case, so the caller also asks for a confident link score and an
+    unproven sender.
+    """
+    if _tld(sender_domain(from_header or "") or "") in HIGH_ABUSE_TLDS:
+        return True
+    if aligned:
+        return False
+    return any(_tld(link_host(u)) in HIGH_ABUSE_TLDS for u in urls if not well_known_link(u))
+
+
+# BRAND_IN_LINK_RULE
+def brand_in_links(urls: list[str]) -> str | None:
+    """Return the brand a link's domain shows without belonging to it.
+
+    sender_trust.brand_in_domain already leaves the brands' own domains,
+    WELL_KNOWN and the allowlist alone. Click-tracking domains and links
+    to a known site are skipped here as well.
+    """
+    for u in urls:
+        host = link_host(u)
+        if not host or ip_host(host) or well_known_link(u) or org_domain(host) in TRACKING:
+            continue
+        brand = brand_in_domain(host)
+        if brand:
+            return brand
+    return None
+
+
+# DECEPTIVE_LINK_TEXT_RULE
+# The text of a link that is itself an address: "https://paypal.com/signin",
+# "www.paypal.com", "paypal.com".
+_ADDRESS_TEXT_RE = re.compile(
+    r"^(?:https?://)?(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?:[/?#]\S{0,500})?$", re.IGNORECASE
+)
+# A domain name inside a longer link text ("Sign in at paypal.com").
+_DOMAIN_IN_TEXT_RE = re.compile(r"(?<![\w@.-])(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?![\w-])")
+MAX_LINK_TEXTS = 20
+MAX_LINK_TEXT_CHARS = 200
+
+
+def _owned_by_a_brand(org: str) -> bool:
+    return org in WELL_KNOWN or any(_brand_owns(d, org, b) for b, d in _brands().items())
+
+
+def shown_domain(text: str) -> str:
+    """Return the organisational domain a link's visible text shows, or "".
+
+    A text that is an address counts whatever the domain. Inside a longer
+    text only the domain of a known brand or site counts: "version 2.0"
+    or "file.name" in a sentence are not addresses.
+    """
+    text = " ".join(without_invisible(str(text or ""))[:MAX_LINK_TEXT_CHARS].split()).lower()
+    if not text:
+        return ""
+    if _ADDRESS_TEXT_RE.match(text):
+        return org_domain(link_host(text))
+    for name in _DOMAIN_IN_TEXT_RE.findall(text)[:5]:
+        org = org_domain(name)
+        if _owned_by_a_brand(org):
+            return org
+    return ""
+
+
+def _same_owner(a: str, b: str) -> bool:
+    """True for two domains of one brand (microsoft.com and office.com)."""
+    return any(_brand_owns(d, a, n) and _brand_owns(d, b, n) for n, d in _brands().items())
+
+
+def deceptive_link_texts(pairs: list[tuple[str, str]]) -> list[str]:
+    """Return the targets of the links whose text shows another site.
+
+    `pairs` are (visible text, target). A link counts when its text shows
+    a domain and the target is on another organisational domain. Targets
+    that say nothing about where the reader ends up are left alone: click
+    tracking (TRACKING), the redirect hosts of large sites and links to a
+    known site, which is where real mail written by hand usually differs
+    ("apple.com" over a link to support.apple.com is the same domain
+    anyway).
+    """
+    found: list[str] = []
+    for text, url in pairs[: MAX_LINK_TEXTS * 10]:
+        shown = shown_domain(text)
+        if not shown or not url.lower().startswith(("http://", "https://")):
+            continue
+        host = link_host(url)
+        target = org_domain(host)
+        if not target or target == shown or _same_owner(shown, target):
+            continue
+        if target in TRACKING or _on_host(host, REDIRECT_HOSTS) or well_known_link(url):
+            continue
+        if url not in found:
+            found.append(url)
+    return found
+
+
+def client_link_texts(sent: Any) -> list[tuple[str, str]]:
+    """The (text, target) pairs of client_context.link_texts, cut to size.
+
+    The client is untrusted: anything that is not a pair of strings with
+    an http(s) target is dropped.
+    """
+    pairs: list[tuple[str, str]] = []
+    for item in sent if isinstance(sent, list) else []:
+        if len(pairs) >= MAX_LINK_TEXTS:
+            break
+        if not isinstance(item, dict):
+            continue
+        text, url = item.get("text"), item.get("url")
+        if isinstance(text, str) and isinstance(url, str):
+            url = absolute_http(url)
+            if url:
+                pairs.append((text[:MAX_LINK_TEXT_CHARS], url))
+    return pairs
+
+
+# USER_CONTENT_LINK_RULE
+def user_page_link(urls: list[str]) -> bool:
+    """Return True for a link to a page anyone can publish (USER_PAGE_HOSTS)."""
+    return any(_on_host(link_host(u), USER_PAGE_HOSTS) for u in urls)
+
+
+# FREE_REPLY_TO_RULE
+def free_reply_to(headers: dict[str, str]) -> bool:
+    """Return True when replies go to a free mailbox and the sender is not on one.
+
+    A person who writes from Gmail and takes replies on Outlook is not
+    concerned, and neither is a company that answers from its own domain.
+    """
+    reply_to = sender_domain(headers.get("reply-to", "")) or ""
+    sender = sender_domain(headers.get("from", "")) or ""
+    return bool(sender and reply_to in FREE_MAIL_DOMAINS and sender not in FREE_MAIL_DOMAINS)
+
+
+# RISKY_ATTACHMENT_NAME_RULE
+# Names that run something when opened, as archive_analysis.classify_names
+# reports them for the members of an archive.
+_RUNS = {
+    "double_extension": "double_extension",
+    "executable_in_archive": "program",
+    "script_in_archive": "script",
+    "shortcut_in_archive": "shortcut",
+    "disk_image_in_archive": "disk_image",
+}
+# A page that opens in the browser from the reader's own disk: the usual
+# carrier of a login form sent as a file.
+PAGE_EXTS = frozenset({"html", "htm", "shtml", "xhtml", "xht", "svg", "mht", "mhtml"})
+MAX_ATTACHMENT_NAMES = 20
+
+
+def risky_attachment_names(names: list[str]) -> list[str]:
+    """Return what the attachment names say: "program", "script",
+    "shortcut", "disk_image", "double_extension", "web_page"."""
+    # Imported here: only this rule needs the archive module.
+    from archive_analysis import _ext, classify_names
+
+    names = [str(n)[:260] for n in names[:MAX_ATTACHMENT_NAMES] if n]
+    flags = [_RUNS[f] for f in classify_names(names) if f in _RUNS]
+    if any(_ext(n) in PAGE_EXTS for n in names):
+        flags.append("web_page")
+    return flags
+
+
+def attachment_risk(flags: list[str]) -> str:
+    """ "runs" for a name that runs something, "page" for a page only, "" for neither."""
+    if any(f != "web_page" for f in flags):
+        return "runs"
+    return "page" if flags else ""
+
+
+_EXT_RE = re.compile(r"^[a-z0-9_-]{1,24}(?:\.[a-z0-9_-]{1,24})?$")
+
+
+def names_from_extensions(sent: Any) -> list[str]:
+    """File names rebuilt from client_context.attachment_exts.
+
+    The extension sends the end of each attachment's name, never the name:
+    "pdf", or "pdf.exe" when the name has two extensions. "file." is put
+    in front so that the same reading as for a .eml applies.
+    """
+    names: list[str] = []
+    for ext in sent if isinstance(sent, list) else []:
+        if len(names) >= MAX_ATTACHMENT_NAMES:
+            break
+        if isinstance(ext, str) and _EXT_RE.match(ext.strip().lower()):
+            names.append("file." + ext.strip().lower())
+    return names
+
+
+# Readers of a raw .eml
+def _message(raw_bytes: bytes):
+    try:
+        return message_from_bytes(raw_bytes, policy=policy.default)
+    except Exception:
+        return message_from_bytes(raw_bytes, policy=policy.compat32)
+
+
+def _html_sources(msg) -> list[str]:
+    sources: list[str] = []
+    for part in msg.walk():
+        if part.get_content_type() != "text/html" or part.get_filename():
+            continue
+        try:
+            data = part.get_payload(decode=True)
+            if isinstance(data, bytes):
+                charset = part.get_content_charset() or "utf-8"
+                try:
+                    sources.append(data.decode(charset, errors="replace"))
+                except LookupError:
+                    sources.append(data.decode("utf-8", errors="replace"))
+        except Exception as e:
+            logger.debug("HTML part not read: %s", type(e).__name__)
+        if len(sources) >= 3:
+            break
+    return sources
+
+
+def eml_link_texts(raw_bytes: bytes) -> list[tuple[str, str]]:
+    """The (text, target) pairs of the links of a .eml whose text shows a domain."""
+    pairs: list[tuple[str, str]] = []
+    for src in _html_sources(_message(raw_bytes)):
+        soup = BeautifulSoup(without_inline_data(src)[:_MAX_PARSED], "html.parser")
+        for tag in soup.find_all("a", limit=5000):
+            url = absolute_http(tag.get("href") or "")
+            if not url:
+                continue
+            text = tag.get_text(" ", strip=True)[:MAX_LINK_TEXT_CHARS]
+            if "." in text and shown_domain(text):
+                pairs.append((text, url))
+                if len(pairs) >= MAX_LINK_TEXTS * 10:
+                    return pairs
+    return pairs
+
+
+def eml_attachment_names(raw_bytes: bytes) -> list[str]:
+    """The file names of the parts of a .eml (MAX_ATTACHMENT_NAMES at most)."""
+    names: list[str] = []
+    for part in _message(raw_bytes).walk():
+        try:
+            name = part.get_filename()
+        except Exception:
+            name = None
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip()[:260])
+            if len(names) >= MAX_ATTACHMENT_NAMES:
+                break
+    return names
+
+
+# INLINE_QR_RULE
+QR_MAX_IMAGES = 3
+QR_MIN_BYTES, QR_MAX_BYTES = 2_000, 500_000
+# A QR code that a phone can read is larger than this on each side; a
+# tracking pixel or a spacer is not.
+QR_MIN_SIDE = 40
+QR_MAX_URLS = 5
+_DATA_IMAGE_RE = re.compile(
+    r"data:image/[\w.+-]{1,40}(?:;[\w.+-]{1,40}(?:=[\w.+\"-]{1,60})?){0,4};base64,"
+    r"([A-Za-z0-9+/=\s]{2000,700000})",
+    re.IGNORECASE,
+)
+
+
+def eml_inline_images(raw_bytes: bytes) -> list[bytes]:
+    """The images shown in the body of a .eml: image parts that are not
+    sent as files to download, then data: images of the HTML. At most
+    QR_MAX_IMAGES, each between QR_MIN_BYTES and QR_MAX_BYTES."""
+    msg = _message(raw_bytes)
+    images: list[bytes] = []
+
+    def keep(data: Any) -> bool:
+        if isinstance(data, bytes) and QR_MIN_BYTES <= len(data) <= QR_MAX_BYTES:
+            images.append(data)
+        return len(images) >= QR_MAX_IMAGES
+
+    for part in msg.walk():
+        if part.get_content_maintype() != "image":
+            continue
+        try:
+            if part.get_content_disposition() == "attachment":
+                continue
+            if keep(part.get_payload(decode=True)):
+                return images
+        except Exception as e:
+            logger.debug("image part not read: %s", type(e).__name__)
+    for src in _html_sources(msg):
+        for m in _DATA_IMAGE_RE.finditer(src[:10_000_000]):
+            try:
+                data = base64.b64decode("".join(m.group(1).split()), validate=False)
+            except (binascii.Error, ValueError):
+                continue
+            if keep(data):
+                return images
+    return images
+
+
+def inline_qr_urls(raw_bytes: bytes) -> list[str]:
+    """The links of the QR codes found in the inline images of a .eml.
+
+    Only the QR decoder runs, never the OCR. Without Pillow or OpenCV, or
+    on an image that does not decode, the answer is an empty list.
+    """
+    try:
+        import ocr
+    except Exception as e:
+        logger.warning("QR decoding not available: %s", type(e).__name__)
+        return []
+    payloads: list[str] = []
+    for data in eml_inline_images(raw_bytes):
+        try:
+            img = ocr.load_image(data)
+        except Exception:
+            continue
+        if min(img.size) < QR_MIN_SIDE:
+            continue
+        payloads += ocr.decode_qr(img)
+    return ocr.qr_urls(payloads)[:QR_MAX_URLS]
