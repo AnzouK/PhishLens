@@ -41,6 +41,7 @@ backend/                  FastAPI app (one module per concern)
   sender_trust.py           sender domain, allowlist, Gmail auth hints
   text_model.py             text agent and LIME; text_normalize.py, language.py
   structured_agents.py      URL and metadata agents (rf_agent.py, agent_io.py)
+  model_cache.py            copy of the models from MODEL_CACHE_DIR at startup
   fusion.py                 scores to verdict (pure functions)
   auth_headers.py           SPF / DKIM / DMARC and Spamhaus DBL
   reputation.py             threat-intel cascade with SQLite cache

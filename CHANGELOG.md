@@ -7,6 +7,20 @@ backend share one version number.
 
 ## [Unreleased]
 
+### Added
+- Start without Hugging Face: two optional settings, `MODEL_CACHE_DIR`
+  and `AGENTS_CACHE_DIR`, name folders (a read-only network mount, a
+  second volume) that already hold the text model and the agent files.
+  When the local model folder has no copy of the configured revision,
+  the server copies it from there at startup, file by file with every
+  size checked, then loads it from the local disk as usual. If the cache
+  is missing, incomplete, holds a symbolic link or the copy fails, a
+  warning is logged and the model is downloaded from Hugging Face as
+  before: the cache never stops a start. Both settings are empty by
+  default, so nothing changes for existing servers. `MODEL_DIR` itself
+  must stay on a local disk, because the weights are read during
+  inference (see docs/operations.md, "Start without Hugging Face").
+
 ## [2.3.0] - 2026-11-26
 
 ### Added

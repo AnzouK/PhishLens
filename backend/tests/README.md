@@ -30,6 +30,9 @@ What each file covers:
   and weights to overrides, the attachment bonus and droppers.
 - `test_text_model.py` tests the text agent wrapper and LIME selection
   with stand-ins for torch, transformers and LIME.
+- `test_model_cache.py` covers the start without Hugging Face
+  (`MODEL_CACHE_DIR`, `AGENTS_CACHE_DIR`): copy, fallbacks to the
+  download, symbolic links and folder names.
 - `test_structured_agents.py` covers loading the trained URL and
   metadata agents, pickle refusal and the rule fallback.
 - `test_rf_agent.py` covers inference of the Random Forest agents

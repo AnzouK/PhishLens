@@ -122,8 +122,17 @@ safetensors files (data only) when the repository provides them. Each
 repository gets its own folder so a switch never mixes models, `/health`
 reports the repository, revision, name and settings in use, a warning is
 logged when the revisions are not pinned, and only the maintainer can
-push to the model repository. T6 also has a rate limit per IP, size and
-storage caps and strict validation.
+push to the model repository. The optional `MODEL_CACHE_DIR` and
+`AGENTS_CACHE_DIR` folders
+([operations.md](operations.md#start-without-hugging-face)) are trusted
+exactly like the local model folder: whoever can write there chooses the
+model the server runs, and no checksum is compared with Hugging Face. Mount
+them read-only, and give write access only to the person who fills them.
+The copy takes regular files only (a symbolic link makes the server
+ignore the cache), the folder name comes from the settings and is
+refused if it is not a single folder name, and the agents copied from
+there still go through the skops allowlist (T1). T6 also has a rate
+limit per IP, size and storage caps and strict validation.
 
 T7. The model reads 256 tokens, so invisible text placed before the
 message, or fifty hidden links before the real one, could push the real
