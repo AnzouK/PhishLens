@@ -10,8 +10,21 @@
   const SITE = window.PhishLensSite || { lang: "en", t: {} };
   const t = (key, vars = {}) =>
     String(SITE.t[key] ?? key).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // Every node is built with createElement, never from an HTML string, so
+  // a text from the server or from an email can only become a text node.
+  const el = (tag, cls, txt) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt != null) n.textContent = txt;
+    return n;
+  };
+  // A decorative element (status dot, spinner) followed by its label.
+  const withMark = (cls, label, hidden) => {
+    const mark = el("span", cls);
+    if (hidden) mark.setAttribute("aria-hidden", "true");
+    return [mark, " " + label];
+  };
+  const spinner = (label) => withMark("spinner", label, true);
   const num = (n) => Number(n || 0).toLocaleString(SITE.lang);
   const pct = (v) => Math.round((Number(v) || 0) * 100);
   // Shared with the extension (extension/lib/shared.js, copied by
@@ -28,8 +41,8 @@
   const timed = (url) => fetch(url, { cache: "no-store", signal: AbortSignal.timeout(6000) });
   timed(API + "/health")
     .then((r) => { if (!r.ok) throw new Error(); })
-    .then(() => { status.innerHTML = `<span class="dot dot--up"></span> ${esc(t("js_online"))}`; setDot(true); })
-    .catch(() => { status.innerHTML = `<span class="dot dot--down"></span> ${esc(t("js_offline"))}`; setDot(false); });
+    .then(() => { status.replaceChildren(...withMark("dot dot--up", t("js_online"))); setDot(true); })
+    .catch(() => { status.replaceChildren(...withMark("dot dot--down", t("js_offline"))); setDot(false); });
 
   fetch("https://api.github.com/repos/AnzouK/PhishLens/releases/latest")
     .then((r) => (r.ok ? r.json() : Promise.reject()))
@@ -37,19 +50,23 @@
     .catch(() => {});
 
   // Live counters, as big numbers
-  const cell = (big, lbl, off) => `<div class="cell"><div class="big${off ? " off" : ""}">${esc(big)}</div><div class="lbl">${esc(lbl)}</div></div>`;
+  const cell = (big, lbl, off) => {
+    const c = el("div", "cell");
+    c.append(el("div", off ? "big off" : "big", big), el("div", "lbl", lbl));
+    return c;
+  };
   timed(API + "/reputation/stats")
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
     .then((d) => {
       if (d.enabled === false) throw new Error(t("js_intel_off"));
       const c = d.cache || {}, g = d.gsb || {}, p = d.phishtank || {}, u = d.urlhaus || {};
-      $("live").innerHTML =
-        (g.enabled === false ? cell(t("js_off"), t("js_gsb"), true)
-                             : cell(num(g.remaining), t("js_gsb_left", { limit: num(g.limit) })))
-        + cell(num((c.hits || 0) + (c.misses || 0)), t("js_links_checked", { pct: pct(c.hit_rate) }))
-        + (p.enabled === false || !p.phishtank_entries ? cell(t("js_off"), t("js_phishtank_feed"), true)
-                                                       : cell(num(p.phishtank_entries), t("js_phishtank_known")))
-        + (u.enabled ? cell(t("js_on"), t("js_urlhaus_on")) : cell(t("js_off"), t("js_urlhaus"), true));
+      $("live").replaceChildren(
+        g.enabled === false ? cell(t("js_off"), t("js_gsb"), true)
+                            : cell(num(g.remaining), t("js_gsb_left", { limit: num(g.limit) })),
+        cell(num((c.hits || 0) + (c.misses || 0)), t("js_links_checked", { pct: pct(c.hit_rate) })),
+        p.enabled === false || !p.phishtank_entries ? cell(t("js_off"), t("js_phishtank_feed"), true)
+                                                    : cell(num(p.phishtank_entries), t("js_phishtank_known")),
+        u.enabled ? cell(t("js_on"), t("js_urlhaus_on")) : cell(t("js_off"), t("js_urlhaus"), true));
     })
     // Counters that cannot be read are left out (heading, numbers and
     // note) rather than shown as an error code.
@@ -151,12 +168,30 @@
   });
 
   function meter(label, v) {
+    const m = el("div", "meter");
+    m.append(el("span", "", label));
     if (v === null) {
-      return `<div class="meter"><span>${esc(label)}</span><span class="meter__off">${esc(t("js_m_not_checked"))}</span></div>`;
+      m.append(el("span", "meter__off", t("js_m_not_checked")));
+      return m;
     }
     const level = SHARED.scoreLevel(v);
-    const p = pct(v), cls = level === "low" ? "" : ` meter__fill--${level}`;
-    return `<div class="meter"><span>${esc(label)}</span><span class="meter__track"><span class="meter__fill${cls}" data-w="${p}"></span></span><span class="meter__v">${p}%</span></div>`;
+    const p = pct(v);
+    const fill = el("span", level === "low" ? "meter__fill" : `meter__fill meter__fill--${level}`);
+    fill.style.width = `${p}%`;
+    const track = el("span", "meter__track");
+    track.append(fill);
+    m.append(track, el("span", "meter__v", `${p}%`));
+    return m;
+  }
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function shieldIcon() {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "ic");
+    const use = document.createElementNS(SVG_NS, "use");
+    use.setAttribute("href", "#i-shield");
+    svg.append(use);
+    return svg;
   }
 
   function render(d, isEmail) {
@@ -189,16 +224,27 @@
     const title = notRead ? "js_verdict_not_read"
       : { danger: "js_verdict_bad", caution: "js_verdict_caution", safe: "js_verdict_good" }[shown];
     const sub = notRead ? "js_caution_sub_not_read" : a ? "js_caution_sub_file" : "js_caution_sub";
-    out.innerHTML = `
-      <p class="verdict verdict--${{ danger: "bad", caution: "warn", safe: "good" }[shown]}"><svg class="ic"><use href="#i-shield"/></svg>${esc(t(title))}</p>
-      ${shown === "caution" ? `<p class="small">${esc(t(sub))}</p>` : ""}
-      <p class="small muted">${esc(t("js_overall", { pct: pct(d.fused_score) }))}</p>
-      ${meter(t("js_m_wording"), d.text_agent_used === false ? null : d.agents?.text?.phishing_probability)}
-      ${meter(t("js_m_links"), d.agents?.url?.phishing_probability)}
-      ${a ? "" : meter(t("js_m_sender"), d.agents?.metadata?.checked === false ? null : d.agents?.metadata?.phishing_probability)}
-      ${tags.length ? `<ul class="tags">${tags.map(([c, t]) => `<li${c ? ` class="${c}"` : ""}>${esc(t)}</li>`).join("")}</ul>` : ""}
-      ${isEmail ? `<h3>${esc(t("js_lime_h"))}</h3><p class="small muted">${esc(t("js_lime_hint"))}</p><div id="lime" class="status"><span class="spinner" aria-hidden="true"></span> ${esc(t("js_computing"))}</div>` : ""}`;
-    out.querySelectorAll(".meter__fill").forEach((el) => { el.style.width = `${el.dataset.w}%`; });
+    const verdict = el("p", `verdict verdict--${{ danger: "bad", caution: "warn", safe: "good" }[shown]}`);
+    verdict.append(shieldIcon(), t(title));
+    const parts = [verdict];
+    if (shown === "caution") parts.push(el("p", "small", t(sub)));
+    parts.push(
+      el("p", "small muted", t("js_overall", { pct: pct(d.fused_score) })),
+      meter(t("js_m_wording"), d.text_agent_used === false ? null : d.agents?.text?.phishing_probability),
+      meter(t("js_m_links"), d.agents?.url?.phishing_probability));
+    if (!a) parts.push(meter(t("js_m_sender"), d.agents?.metadata?.checked === false ? null : d.agents?.metadata?.phishing_probability));
+    if (tags.length) {
+      const list = el("ul", "tags");
+      list.append(...tags.map(([cls, label]) => el("li", cls, label)));
+      parts.push(list);
+    }
+    if (isEmail) {
+      const lime = el("div", "status");
+      lime.id = "lime";
+      lime.append(...spinner(t("js_computing")));
+      parts.push(el("h3", "", t("js_lime_h")), el("p", "small muted", t("js_lime_hint")), lime);
+    }
+    out.replaceChildren(...parts);
   }
 
   function renderLime(features) {
@@ -208,21 +254,17 @@
     if (!features.length) { slot.textContent = t("js_no_word"); return; }
     const max = Math.max(...features.map((f) => Math.abs(f.weight))) || 1;
     slot.className = "";
-    slot.innerHTML = features.map((f) =>
-      `<span class="tok ${f.supports === "phishing" ? "tok--p" : "tok--s"}" data-a="${(0.15 + (Math.abs(f.weight) / max) * 0.45).toFixed(2)}">${esc(f.token)}</span>`).join("");
-    slot.querySelectorAll(".tok").forEach((el) => el.style.setProperty("--a", el.dataset.a));
+    slot.replaceChildren(...features.map((f) => {
+      const tok = el("span", `tok ${f.supports === "phishing" ? "tok--p" : "tok--s"}`, f.token);
+      tok.style.setProperty("--a", (0.15 + (Math.abs(f.weight) / max) * 0.45).toFixed(2));
+      return tok;
+    }));
   }
 
   // Detected language and "wrong verdict?" report
   const LANGS = ["en", "fr", "pt", "es", "de", "it", "nl", "pl", "ru", "uk", "tr", "ar", "hi", "id", "vi",
     "zh", "ja", "ko", "ha", "yo", "ig", "sw"];
   const REDACT = window.PhishLensRedact;
-  const el = (tag, cls, txt) => {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (txt != null) n.textContent = txt;
-    return n;
-  };
   const btn = (label, cls = "fb-btn") => { const b = el("button", cls, label); b.type = "button"; return b; };
   function langName(code) {
     if (code === "other") return t("js_lang_another");
@@ -350,7 +392,7 @@
   }
 
   function showError(title, message) {
-    out.innerHTML = `<p class="verdict verdict--bad">${esc(title)}</p><p class="muted">${esc(message)}</p>`;
+    out.replaceChildren(el("p", "verdict verdict--bad", title), el("p", "muted", message));
   }
 
   form.addEventListener("submit", async (e) => {
@@ -372,8 +414,10 @@
     }
 
     submit.disabled = true;
-    submit.innerHTML = `<span class="spinner" aria-hidden="true"></span> ${esc(t("js_checking"))}`;
-    out.innerHTML = `<p class="status"><span class="spinner" aria-hidden="true"></span> ${esc(t("js_analysing"))}</p>`;
+    submit.replaceChildren(...spinner(t("js_checking")));
+    const waiting = el("p", "status");
+    waiting.append(...spinner(t("js_analysing")));
+    out.replaceChildren(waiting);
     try {
       const r = await fetch(API + endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));

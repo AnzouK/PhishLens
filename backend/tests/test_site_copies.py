@@ -38,3 +38,14 @@ def test_the_form_has_no_list_of_file_types_of_its_own():
     # the file picker's list is set by app.js from the same constants
     assert "accept=" not in (ROOT / "site-src" / "index.html").read_text(encoding="utf-8")
     assert "file.accept" in app
+
+
+@pytest.mark.parametrize("script", sorted(SITE.glob("*.js")), ids=lambda p: p.name)
+def test_site_scripts_build_no_html_from_strings(script):
+    """Nodes are made with createElement, as in the extension (whose own
+    files are checked by tests/extension/locales.test.js): a text from the
+    server can then only become a text node."""
+    for n, line in enumerate(script.read_text(encoding="utf-8").splitlines(), 1):
+        assert not re.search(
+            r"\.(?:innerHTML|outerHTML)\s*=|insertAdjacentHTML|document\.write", line
+        ), f"site/{script.name}:{n} builds HTML from a string: {line.strip()}"
