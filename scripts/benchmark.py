@@ -90,27 +90,40 @@ def analyse(server: str, raw: bytes, timeout: float = 60) -> dict:
         return json.loads(r.read())
 
 
-def budget_skips(server: str, timeout: float = 10) -> int | None:
-    """Links the server left out of Safe Browsing because a client had
-    spent its hourly budget (GSB_CLIENT_HOURLY), as counted by
-    /reputation/stats. None when the server does not say."""
+def links_not_checked(answer: dict) -> tuple[int, int]:
+    """Links of one answer Safe Browsing did not see: (left out by the
+    hourly budget per client, sent but not answered because the daily
+    quota was spent or the request failed).
+
+    Read from the answer itself and not from /reputation/stats: the
+    server keeps that page for 30 seconds, so a short run read the same
+    counter before and after and never warned. An answer is also about
+    this run alone, where the counter adds up every client of the server.
+    """
+    rep = answer.get("url_reputation")
+    if not isinstance(rep, dict):
+        return 0, 0
     try:
-        with urllib.request.urlopen(server.rstrip("/") + "/reputation/stats", timeout=timeout) as r:
-            stats = json.loads(r.read())
-        return int(stats["gsb"]["client_budget"]["links_not_sent"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+        return int(rep.get("gsb_budget_skipped") or 0), int(rep.get("gsb_unanswered") or 0)
+    except (TypeError, ValueError):
+        return 0, 0
 
 
-def budget_warning(before: int | None, after: int | None) -> str:
-    """What to print when the run itself went over the budget."""
-    if before is None or after is None or after <= before:
-        return ""
-    return (
-        f"WARNING: the server left {after - before} links out of Safe Browsing during this run "
-        "(hourly budget per client). Those emails were scored without it: start the server "
-        "with GSB_CLIENT_HOURLY=0, delete the cache file and run again."
-    )
+def budget_warning(budget: int, unanswered: int = 0) -> str:
+    """What to print when links of this run went without Safe Browsing."""
+    lines = []
+    if budget > 0:
+        lines.append(
+            f"WARNING: the server left {budget} links out of Safe Browsing during this run "
+            "(hourly budget per client). Those emails were scored without it: start the server "
+            "with GSB_CLIENT_HOURLY=0, delete the cache file and run again."
+        )
+    if unanswered > 0:
+        lines.append(
+            f"WARNING: Safe Browsing gave no answer for {unanswered} links during this run "
+            "(daily quota spent, or the request failed). Those emails were scored without it."
+        )
+    return "\n".join(lines)
 
 
 def load_cache(path: Path) -> dict[str, dict]:
@@ -276,6 +289,8 @@ def run(args, send=analyse) -> list[dict]:
         file=sys.stderr,
     )
     results, cached, errors, seen = [], 0, 0, set()
+    # Links of this run Safe Browsing did not see, for main()'s warning.
+    args.gsb_missed = (0, 0)
     try:
         with cache_path.open("a", encoding="utf-8") as out:
             for label, eid, raw in _kept(args, since):
@@ -289,6 +304,8 @@ def run(args, send=analyse) -> list[dict]:
                     continue
                 try:
                     r = send(args.server, raw)
+                    budget, unanswered = links_not_checked(r)
+                    args.gsb_missed = (args.gsb_missed[0] + budget, args.gsb_missed[1] + unanswered)
                     row = {
                         "id": eid,
                         "label": label,
@@ -461,9 +478,8 @@ def main() -> None:
     args = ap.parse_args()
     if not (args.phishing or args.legit):
         ap.error("give --phishing and/or --legit")
-    skipped_before = budget_skips(args.server)
     results = run(args)
-    warning = budget_warning(skipped_before, budget_skips(args.server))
+    warning = budget_warning(*args.gsb_missed)
     if warning:
         print(warning, file=sys.stderr)
     if args.domain_age:

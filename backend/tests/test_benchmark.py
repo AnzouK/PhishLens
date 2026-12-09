@@ -269,40 +269,52 @@ def test_export_keeps_scores_not_content(tmp_path):
     assert rows == {"a1": {"id": "a1", "label": "phishing", "verdict": "phishing", "score": 0.9}}
 
 
-def test_budget_skips_are_read_from_the_stats(monkeypatch):
-    import io
-    import json
-
-    answers = iter(
-        [
-            json.dumps({"gsb": {"client_budget": {"per_hour": 150, "links_not_sent": 4}}}),
-            json.dumps({"gsb": {"enabled": False}}),
-            "not json",
-        ]
+def test_links_not_checked_are_read_from_each_answer():
+    rep = {"checked": 5, "gsb_budget_skipped": 4, "gsb_unanswered": 1}
+    assert bm.links_not_checked({"url_reputation": rep}) == (4, 1)
+    assert bm.links_not_checked({"url_reputation": {"checked": 5, "gsb_budget_skipped": 2}}) == (
+        2,
+        0,
     )
-    asked = []
-
-    def urlopen(url, timeout=None):
-        asked.append(url)
-        return io.BytesIO(next(answers).encode())
-
-    monkeypatch.setattr(bm.urllib.request, "urlopen", urlopen)
-    assert bm.budget_skips("http://127.0.0.1:8000/") == 4
-    assert asked == ["http://127.0.0.1:8000/reputation/stats"]
-    assert bm.budget_skips("http://127.0.0.1:8000") is None  # Safe Browsing is off
-    assert bm.budget_skips("http://127.0.0.1:8000") is None
-
-    def down(url, timeout=None):
-        raise OSError("refused")
-
-    monkeypatch.setattr(bm.urllib.request, "urlopen", down)
-    assert bm.budget_skips("http://127.0.0.1:8000") is None
+    # An older server, a scan without links, an answer that is not one.
+    for answer in ({}, {"url_reputation": None}, {"url_reputation": {"checked": 0}}):
+        assert bm.links_not_checked(answer) == (0, 0)
+    assert bm.links_not_checked({"url_reputation": {"gsb_budget_skipped": "many"}}) == (0, 0)
 
 
-def test_budget_warning_only_when_the_run_went_over():
-    assert bm.budget_warning(None, None) == ""
-    assert bm.budget_warning(None, 12) == ""
-    assert bm.budget_warning(3, None) == ""
-    assert bm.budget_warning(3, 3) == ""
-    msg = bm.budget_warning(3, 45)
-    assert "42 links" in msg and "GSB_CLIENT_HOURLY=0" in msg
+def test_a_short_run_counts_the_links_safe_browsing_did_not_see(tmp_path):
+    """No page of the server is read for this, so its 30 seconds of cache
+    on /reputation/stats cannot hide what a short run left out."""
+    phish = tmp_path / "phish"
+    phish.mkdir()
+    for i in range(3):
+        (phish / f"{i}.eml").write_bytes(eml(f"bad {i}"))
+    plain = fake_server([])
+    seen = []
+
+    def send(server, raw):
+        seen.append(raw)
+        rep = [
+            {"gsb_budget_skipped": 0, "gsb_unanswered": 0},
+            {"gsb_budget_skipped": 3, "gsb_unanswered": 0},
+            {"gsb_budget_skipped": 2, "gsb_unanswered": 4},
+        ][len(seen) - 1]
+        return {**plain(server, raw), "url_reputation": rep}
+
+    args = make_args(tmp_path, [str(phish)], [])
+    assert len(bm.run(args, send=send)) == 3
+    assert args.gsb_missed == (5, 4)
+    warning = bm.budget_warning(*args.gsb_missed)
+    assert "5 links" in warning and "4 links" in warning
+    # A second run answers from the cache file: nothing was sent, nothing to warn about.
+    assert len(bm.run(args, send=send)) == 3 and len(seen) == 3
+    assert args.gsb_missed == (0, 0)
+
+
+def test_budget_warning_only_when_links_went_unchecked():
+    assert bm.budget_warning(0) == "" and bm.budget_warning(0, 0) == ""
+    msg = bm.budget_warning(42)
+    assert "42 links" in msg and "GSB_CLIENT_HOURLY=0" in msg and "\n" not in msg
+    msg = bm.budget_warning(0, 7)
+    assert "7 links" in msg and "daily quota" in msg and "GSB_CLIENT_HOURLY" not in msg
+    assert bm.budget_warning(42, 7).count("WARNING") == 2
