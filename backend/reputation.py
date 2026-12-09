@@ -67,6 +67,10 @@ CACHE_DB_PATH = os.environ.get(
     os.path.join(os.path.expanduser("~"), ".cache", "phishlens", "reputation.db"),
 )
 CACHE_TTL_SEC = int(os.environ.get("REPUTATION_CACHE_TTL", str(24 * 3600)))
+# Most rows kept. Where the file sits on a disk held in memory (Cloud
+# Run's /tmp), the cache would otherwise grow with the traffic of the
+# day. 0 means no limit.
+CACHE_MAX_ROWS = int(os.environ.get("REPUTATION_CACHE_MAX", "50000"))
 PHISHTANK_API_KEY = os.environ.get("PHISHTANK_API_KEY", "").strip()  # optional
 # Without a key PhishTank only allows a few downloads a day, so we refresh
 # every 6 hours. With a key we follow the hourly feed.
@@ -91,7 +95,9 @@ class Cache:
 
     Expired rows are deleted at startup and then at most once an hour, on a
     write, a stats() call or /health. That keeps old rows from lingering
-    whether the instance is busy or idle.
+    whether the instance is busy or idle. The same pass keeps at most
+    CACHE_MAX_ROWS rows, the newest ones, so the cache can pass the limit
+    for an hour at most.
 
     A single lock guards every database call. The async methods run in
     worker threads via asyncio.to_thread, and the sync routes call stats()
@@ -206,6 +212,14 @@ class Cache:
         try:
             with sqlite3.connect(self.path) as db:
                 db.execute("DELETE FROM reputation_cache WHERE stored_at <= ?", (cutoff,))
+                if CACHE_MAX_ROWS > 0:
+                    # Over the limit, the oldest rows go first.
+                    db.execute(
+                        "DELETE FROM reputation_cache WHERE url IN ("
+                        "SELECT url FROM reputation_cache "
+                        "ORDER BY stored_at DESC, url LIMIT -1 OFFSET ?)",
+                        (CACHE_MAX_ROWS,),
+                    )
         except sqlite3.OperationalError as e:
             if "no such table" in str(e).lower():
                 self._init_db()  # nothing to purge; later writes need the table

@@ -252,6 +252,7 @@ instance's memory, exactly like the download it replaces.
 | `URLHAUS_MAX_PER_SCAN` | `20` | Links of one scan looked up in URLhaus (one HTTP request each, 8 at a time), in the same order; the Spamhaus DBL is asked once per host |
 | `PHISHTANK_API_KEY` / `PHISHTANK_REFRESH_S` | empty / 6 h | Without a key PhishTank allows few downloads a day; the last good feed is kept on disk and reused at start |
 | `REPUTATION_CACHE_DB` | `~/.cache/phishlens/reputation.db` | URL verdicts, kept 24 h; put it in the data volume |
+| `REPUTATION_CACHE_MAX` | `50000` | Most URL verdicts kept; over it the oldest go at the hourly purge. `0` removes the limit. It matters where the file sits in memory, as on Cloud Run |
 | `CRYPTO_LINK_RULE` | `1` | Flag a DKIM-signed or DMARC-verified sender (`crypto_verified` and `dmarc_verified` paths) whose links all lead elsewhere and whose wording looks like phishing |
 | `METADATA_MODEL_ENABLED` | `0` | The trained header model; off because it flags most modern legitimate headers. While off, its file is not downloaded or loaded |
 | `MODEL_CACHE_DIR` / `AGENTS_CACHE_DIR` | empty | Folders to copy the text model and the agents from at startup instead of downloading them; see [Start without Hugging Face](#start-without-hugging-face) |

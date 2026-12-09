@@ -148,6 +148,32 @@ class TestCache:
         now[0] += 24 * 3600 + 10
         assert c.stats()["cache_entries"] == 0  # no write since, still purged
 
+    def test_purge_keeps_the_newest_rows_up_to_the_limit(self, tmp_path, monkeypatch):
+        now = [1_000_000.0]
+        monkeypatch.setattr(rep.time, "time", lambda: now[0])
+        monkeypatch.setattr(rep, "CACHE_MAX_ROWS", 3)
+        c = rep.Cache(str(tmp_path / "c.db"))
+        c._last_purge = now[0]  # no purge during the writes
+        for i in range(6):
+            now[0] += 1
+            c._put_sync(f"http://h{i}.tld", {"score": 0.0})
+        assert c.stats()["cache_entries"] == 6  # the limit is applied by the purge
+        now[0] += c.PURGE_EVERY_SEC
+        c.purge_if_due()
+        assert c.stats()["cache_entries"] == 3
+        assert c._get_sync("http://h2.tld") is None and c._get_sync("http://h3.tld")
+
+    def test_no_row_limit_when_set_to_zero(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(rep, "CACHE_MAX_ROWS", 0)
+        c = rep.Cache(str(tmp_path / "c.db"))
+        for i in range(5):
+            c._put_sync(f"http://h{i}.tld", {"score": 0.0})
+        c._purge_sync()
+        assert c.stats()["cache_entries"] == 5
+
+    def test_row_limit_default(self):
+        assert rep.CACHE_MAX_ROWS == 50000
+
     def test_self_heals_if_table_dropped(self, tmp_path):
         import sqlite3
 
