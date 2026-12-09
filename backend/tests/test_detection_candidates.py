@@ -357,6 +357,20 @@ def test_short_brands_on_only_the_first_whole_word_and_never_the_brand_itself(on
     assert st.impersonated_brand("Your UPS parcel <x@crm.example>") == "ups"
 
 
+def test_short_brands_on_an_address_a_relay_shows_is_not_the_first_word(on):
+    relayed = '"ups.team@gmail.com via Google Docs" <drive-shares-dm-noreply@google.com>'
+    assert st.impersonated_brand(relayed) is None
+    on("IMPERSONATION_SHORT_BRANDS")
+    assert st.impersonated_brand(relayed) is None
+    assert (
+        st.impersonated_brand('"dhl.claims@outlook.com (via Dropbox)" <no-reply@dropbox.com>')
+        is None
+    )
+    # Only a known relay gets that reading, and only for the address.
+    assert st.impersonated_brand('"ups.team@gmail.com via Google Docs" <x@evil.example>')
+    assert st.impersonated_brand('"Ups team via Google Docs" <x@google.com>') == "ups"
+
+
 def test_known_risk_a_name_that_starts_like_a_short_brand(on):
     on("IMPERSONATION_SHORT_BRANDS")
     assert st.impersonated_brand("Ups and downs, the newsletter <hi@letters.example>") == "ups"

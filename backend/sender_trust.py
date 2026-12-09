@@ -410,7 +410,8 @@ def impersonated_brand(from_header: str) -> str | None:
     # Read the whole value as header_dict stored it (spaces collapsed,
     # 8,000 characters).
     header = " ".join((from_header or "")[:32_000].split())[:8000]
-    name = _display_names(header)
+    names = _display_name_list(header)
+    name = " ".join(names)
     # Check every address. A brand address next to an impostor's
     # ('"PayPal" <service@paypal.com>, <scam@evil.example>') doesn't vouch
     # for the impostor. The other checks read the first one.
@@ -424,12 +425,13 @@ def impersonated_brand(from_header: str) -> str | None:
         org_domain(d) in WELL_KNOWN or org_domain(d) in _RELAY_SENDERS or is_trusted_domain(d)
         for d in addresses
     ):
-        rest = _WEBMAIL_IN_NAME_RE.sub(" ", name)
+        cleaned = [_WEBMAIL_IN_NAME_RE.sub(" ", n) for n in names]
+        rest = " ".join(cleaned)
         if rest != name and re.search(r"[^\W\d_]{2}", rest):
-            name = rest
-    first = (
-        _first_words(_display_name_list(header)) if settings.IMPERSONATION_SHORT_BRANDS else set()
-    )
+            # The first words are read from the cleaned names too, or
+            # "ups.team@gmail.com via Google Docs" would start with "ups".
+            name, names = rest, cleaned
+    first = _first_words(names) if settings.IMPERSONATION_SHORT_BRANDS else set()
     brand = _brand_in_name(name, addresses, first)
     if brand is None and settings.IMPERSONATION_DOMAIN_RULE:
         for d in sorted(addresses):
