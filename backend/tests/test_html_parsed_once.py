@@ -134,6 +134,31 @@ def test_two_different_html_parts_are_each_parsed_once(monkeypatch):
     assert "https://example.org/report" in urls and "https://second.example/" in urls
 
 
+def test_the_text_of_a_part_read_for_its_links_alone_is_not_worked_out(monkeypatch):
+    texts = []
+    real = ep._soup_text
+    monkeypatch.setattr(ep, "_soup_text", lambda *a: texts.append(1) or real(*a))
+    raw = _multipart(_PAGES["plain"]).replace(
+        b"\r\n--B--",
+        b"\r\n--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+        b"<a href='https://second.example/'>second</a>\r\n--B--",
+    )
+    body, urls, _ = ep.parse_eml(raw)
+    assert len(texts) == 1
+    assert body == "Hello, the report is here ."
+    assert "https://second.example/" in urls
+    # Asked twice, the text is worked out once, and a failure is kept.
+    part = ep._HtmlPart(_PAGES["plain"])
+    assert part.text() == part.text() == "Hello, the report is here ."
+    assert len(texts) == 2
+    monkeypatch.setattr(ep, "_soup_text", lambda *a: 1 / 0)
+    part = ep._HtmlPart(_PAGES["plain"])
+    for _ in range(2):
+        with pytest.raises(ZeroDivisionError):
+            part.text()
+    assert part.link_groups() == (["https://example.org/report"], [])
+
+
 def test_a_failed_text_reading_keeps_the_links_and_the_other_way_round(monkeypatch):
     def broken(*_a, **_k):
         raise ValueError("boom")

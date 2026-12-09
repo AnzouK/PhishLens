@@ -156,6 +156,9 @@ class _HtmlPart:
     email. The links are read first, because reading the text takes the
     document apart. A failure of either reading is kept and raised when
     that reading is asked for, as html_to_text and html_link_groups would.
+
+    The text is only worked out when asked for: of two HTML parts, the
+    second is usually read for its links alone.
     """
 
     def __init__(self, html_src: str):
@@ -163,7 +166,8 @@ class _HtmlPart:
         soup = BeautifulSoup(cleaned[:_MAX_PARSED], "html.parser")
         hidden = hidden_tags(soup)
         self._links = self._try(_soup_link_groups, soup, hidden, cleaned)
-        self._text = self._try(_soup_text, soup, hidden)
+        self._unread: tuple | None = (soup, hidden)
+        self._text: tuple | None = None
 
     @staticmethod
     def _try(read, *args):
@@ -180,6 +184,9 @@ class _HtmlPart:
         return value
 
     def text(self) -> str:
+        if self._text is None:
+            self._text = self._try(_soup_text, *self._unread)
+            self._unread = None  # taken apart, and no longer needed
         return self._value(self._text)
 
     def link_groups(self) -> tuple[list[str], list[str]]:
