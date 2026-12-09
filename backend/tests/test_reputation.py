@@ -595,6 +595,35 @@ class TestClientBudget:
         assert gsb.sent == urls[:3]
         assert ["gsb_clean" in v["tiers_run"] for v in out] == [True] * 3 + [False] * 2
 
+    def test_a_link_left_out_says_so_in_its_verdict(self, tmp_path, offline):
+        import fusion
+
+        bad = "https://bad.tld/login"
+        gsb = FakeGsb(set())
+        eng = make_engine(tmp_path, gsb=gsb, phishtank=FakePhishTank({bad}))
+        eng.budget = rep.ClientBudget(1)
+        out = asyncio.run(eng.check_urls(["https://a.tld/", "https://b.tld/", bad], "198.51.100.7"))
+        assert [v.get("gsb_skipped") for v in out] == [None, "client_budget", "client_budget"]
+        assert fusion.summarize_reputation(out).as_dict()["gsb_budget_skipped"] == 2
+        # The flagged one is cached (a hit is a hit), without the marker:
+        # it described that client's hour, not the URL.
+        cached = asyncio.run(eng.cache.get(bad))
+        assert cached["malicious"] is True and "gsb_skipped" not in cached
+        [again] = asyncio.run(eng.check_urls([bad], "198.51.100.9"))
+        assert again["cached"] is True and "gsb_skipped" not in again
+
+    def test_the_per_scan_cap_is_not_reported_as_a_budget_skip(
+        self, tmp_path, offline, monkeypatch
+    ):
+        import fusion
+
+        monkeypatch.setattr(rep, "GSB_MAX_PER_SCAN", 2)
+        eng = make_engine(tmp_path, gsb=FakeGsb(set()))
+        eng.budget = rep.ClientBudget(50)
+        out = asyncio.run(eng.check_urls([f"https://h{i}.tld/" for i in range(4)], "198.51.100.7"))
+        assert all("gsb_skipped" not in v for v in out)
+        assert fusion.summarize_reputation(out).as_dict()["gsb_budget_skipped"] == 0
+
     def test_cached_links_cost_nothing(self, tmp_path, offline):
         gsb = FakeGsb(set())
         eng = make_engine(tmp_path, gsb=gsb)

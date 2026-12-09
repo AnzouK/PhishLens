@@ -102,7 +102,9 @@ function renderUrlBadges(data) {
             (data.shared_links.urls || []).join("\n")));
     }
     if (rep?.checked && rep.malicious_count === 0) {
-        badges.push(badge(tn("links_checked", rep.checked), "good", t("links_clean_title")));
+        // No "N links checked" when this client's Safe Browsing budget
+        // left some of them out.
+        if (!(rep.gsb_budget_skipped > 0)) badges.push(badge(tn("links_checked", rep.checked), "good", t("links_clean_title")));
     } else if (rep?.checked) {
         for (const src of rep.sources_hit || []) {
             const source = SOURCE_LABELS[src] || src;

@@ -69,6 +69,12 @@ class Reputation:
             "malicious_count": sum(1 for v in self.verdicts if v.get("malicious")),
             "sources_hit": sorted(self.sources),
             "threat_types": sorted(self.threat_types),
+            # Links Safe Browsing was not asked about because this client
+            # had spent its hourly budget (GSB_CLIENT_HOURLY). Above zero,
+            # the clients do not show "links checked, none flagged".
+            "gsb_budget_skipped": sum(
+                1 for v in self.verdicts if v.get("gsb_skipped") == "client_budget"
+            ),
             "verdicts": self.verdicts,
         }
 

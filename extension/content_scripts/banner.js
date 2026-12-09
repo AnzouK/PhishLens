@@ -137,7 +137,9 @@ function signalChips(data) {
         chips.push(chip("", t("chip_latest", { count: data._threadMessages }), t("chip_latest_title")));
     }
     const rep = data.url_reputation || {};
-    if (!(rep.malicious_count > 0) && rep.checked > 0) {
+    // Not when this client's Safe Browsing budget left links out: the
+    // chip's title says every link was checked.
+    if (!(rep.malicious_count > 0) && rep.checked > 0 && !(rep.gsb_budget_skipped > 0)) {
         chips.push(chip("good", t("chip_links_clean"), t("chip_links_clean_title")));
     }
     byRank(chips);

@@ -209,7 +209,11 @@ class Cache:
 
     def _put_locked(self, url: str, verdict: dict[str, Any]):
         # Drop the cached markers so a re-stored verdict does not keep them.
-        v = {k: val for k, val in verdict.items() if k not in ("cached", "cached_age_sec")}
+        v = {
+            k: val
+            for k, val in verdict.items()
+            if k not in ("cached", "cached_age_sec", "gsb_skipped")
+        }
         try:
             with sqlite3.connect(self.path) as db:
                 db.execute(
@@ -801,9 +805,14 @@ class UrlVerdict:
     tiers_run: list[str] = field(default_factory=list)
     cached: bool = False
     raw_matches: list[dict[str, Any]] = field(default_factory=list)
+    # "client_budget" when Safe Browsing was not asked about this URL
+    # because the client had spent its hourly budget.
+    gsb_skipped: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        skipped = {"gsb_skipped": self.gsb_skipped} if self.gsb_skipped else {}
         return {
+            **skipped,
             "url": self.url,
             "malicious": self.malicious,
             "score": self.score,
@@ -981,7 +990,12 @@ class ReputationEngine:
             # then nothing. The links left out go to the other feeds and,
             # like any link Safe Browsing did not see, are not cached as
             # clean (below).
-            batch = batch[: self.budget.take(client, len(batch))]
+            granted = self.budget.take(client, len(batch))
+            for u in batch[granted:]:
+                # Said in the answer, so no client shows "links checked"
+                # for a scan Safe Browsing did not see in full.
+                verdicts[u].gsb_skipped = "client_budget"
+            batch = batch[:granted]
             answer = await self.gsb.check_batch(batch) if batch else None
             if answer is not None:
                 gsb_hits, gsb_checked = answer, set(batch)

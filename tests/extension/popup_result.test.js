@@ -77,6 +77,20 @@ test("a shared file in the caution style says why, with a warn badge", () => {
     assert.equal($("url-badges").hidden, false);
 });
 
+test("the links badge says how many links were checked, unless some were left out", () => {
+    renderResult(safe({ url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 0 } }));
+    assert.deepEqual(badges("url-badges"), [["good", "3 links checked, none flagged"]]);
+    // An older server does not send the count: as before.
+    renderResult(safe({ url_reputation: { checked: 1, malicious_count: 0 } }));
+    assert.deepEqual(badges("url-badges"), [["good", "1 link checked, none flagged"]]);
+    // This client's Safe Browsing budget left two links out: no claim.
+    renderResult(safe({ url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 2 } }));
+    assert.deepEqual(badges("url-badges"), []);
+    // A flagged link is still shown.
+    renderResult(safe({ url_reputation: { checked: 3, malicious_count: 1, sources_hit: ["urlhaus"], gsb_budget_skipped: 2 } }));
+    assert.deepEqual(badges("url-badges").map(([kind]) => kind), ["bad"]);
+});
+
 test("a high score next to a DKIM-proven sender gives the DKIM reason", () => {
     const data = safe({ trust_path: "crypto_verified", sender_auth: { cryptographically_verified: true } });
     data.agents.text.phishing_probability = 0.8;

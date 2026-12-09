@@ -1036,3 +1036,24 @@ test("a DMARC-verified sender gets the DMARC pill and reason, never Gmail's", ()
     assert.equal(pill().textContent, "DMARC verified");
     assert.doesNotMatch(view.querySelector(".pll-banner").textContent, /Delivered by Gmail/);
 });
+
+test("the banner says the links were checked only when none was left out", () => {
+    const { ctx, PL } = load(manifest.content_scripts[0]);
+    const view = mailView(ctx.document);
+    const SAFE = {
+        verdict: "safe",
+        agents: { text: { phishing_probability: 0.1 }, url: { phishing_probability: 0.1 }, metadata: { phishing_probability: 0.1 } },
+        sender_auth: {},
+    };
+    const chips = () => view.querySelectorAll(".pll-signals .pll-chip").map((c) => c.textContent);
+    PL.showBanner(view, { ...SAFE, url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 0 } });
+    assert.deepEqual(chips(), ["Links checked, none flagged"]);
+    // An older server does not send the count: as before.
+    PL.showBanner(view, { ...SAFE, url_reputation: { checked: 3, malicious_count: 0 } });
+    assert.deepEqual(chips(), ["Links checked, none flagged"]);
+    // This client's Safe Browsing budget left links out: the chip, whose
+    // title says every link was checked, is not shown.
+    PL.showBanner(view, { ...SAFE, url_reputation: { checked: 3, malicious_count: 0, gsb_budget_skipped: 2 } });
+    assert.deepEqual(chips(), []);
+    assert.equal(view.querySelectorAll(".pll-banner").length, 1);
+});

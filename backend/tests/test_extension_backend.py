@@ -1395,3 +1395,65 @@ def test_the_client_address_reaches_the_reputation_check(client, monkeypatch):
     assert r.status_code == 200
     # TestClient's address, the one slowapi's get_remote_address returns.
     assert seen == ["testclient", "testclient"]
+
+
+def test_a_scan_cut_by_the_client_budget_is_not_served_from_the_result_cache(
+    client, monkeypatch, tmp_path
+):
+    """End to end on /analyse, with the real reputation engine and a fake
+    Safe Browsing: once the client's hourly budget is spent, the answer
+    says so and is computed again on the next scan."""
+    import reputation as rep
+
+    async def no_dbl(_domain):
+        return None
+
+    class Gsb:
+        sent: list[str] = []
+
+        async def check_batch(self, urls):
+            self.sent.extend(urls)
+            return {}
+
+    gsb = Gsb()
+    engine = rep.ReputationEngine.__new__(rep.ReputationEngine)
+    engine.cache = rep.Cache(str(tmp_path / "cache.db"))
+    engine.quota = rep.GsbQuota(limit=100, buffer=10)
+    engine.gsb, engine.phishtank, engine.urlhaus = gsb, None, None
+    engine.budget = rep.ClientBudget(1)
+    engine._hits = engine._misses = 0
+    monkeypatch.setattr(rep, "_HTTPX_AVAILABLE", True)
+    monkeypatch.setattr(rep, "_spamhaus_dbl", no_dbl)
+    monkeypatch.setattr(rep, "_ENGINE", engine)
+    monkeypatch.setattr(eb, "_reputation", rep, raising=False)
+    monkeypatch.setattr(eb, "_REPUTATION_AVAILABLE", True)
+    runs = []
+    monkeypatch.setattr(tm, "text_agent", lambda _body: runs.append(1) or 0.02)
+
+    def scan(link):
+        r = client.post("/analyse", json={"raw_text": f"The minutes of the meeting: {link}"})
+        assert r.status_code == 200
+        return r.json()
+
+    # Within the budget: Safe Browsing saw the link, the answer is cached.
+    first = scan("https://one.example.org/minutes")
+    assert first["url_reputation"]["gsb_budget_skipped"] == 0
+    assert scan("https://one.example.org/minutes")["cached"] is True
+    assert len(runs) == 1 and gsb.sent == ["https://one.example.org/minutes"]
+
+    # Budget spent: the link goes to the other sources only.
+    cut = scan("https://two.example.org/minutes")
+    assert cut["cached"] is False
+    assert cut["url_reputation"]["checked"] == 1
+    assert cut["url_reputation"]["gsb_budget_skipped"] == 1
+    assert cut["url_reputation"]["verdicts"][0]["gsb_skipped"] == "client_budget"
+    again = scan("https://two.example.org/minutes")
+    assert again["cached"] is False and len(runs) == 3
+    assert gsb.sent == ["https://one.example.org/minutes"]
+
+    # A new hour for that client: checked in full, and cached from then on.
+    engine.budget = rep.ClientBudget(5)
+    full = scan("https://two.example.org/minutes")
+    assert full["cached"] is False and full["url_reputation"]["gsb_budget_skipped"] == 0
+    assert scan("https://two.example.org/minutes")["cached"] is True
+    assert len(runs) == 4
