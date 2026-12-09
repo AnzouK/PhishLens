@@ -147,10 +147,17 @@ MIN_WORDS = 6
 def _script_counts(text: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for ch in text:
-        if not ch.isalpha():
+        if ch < "\x80":
+            # ASCII, most of most emails: its letters are Latin, and
+            # looking up each character's Unicode name is the slow part.
+            if not ("a" <= ch <= "z" or "A" <= ch <= "Z"):
+                continue
+            lang = "latin"
+        elif not ch.isalpha():
             continue
-        name = unicodedata.name(ch, "")
-        lang = next((code for key, code in _SCRIPT_LANG if name.startswith(key)), "latin")
+        else:
+            name = unicodedata.name(ch, "")
+            lang = next((code for key, code in _SCRIPT_LANG if name.startswith(key)), "latin")
         counts[lang] = counts.get(lang, 0) + 1
     return counts
 

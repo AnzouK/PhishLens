@@ -1,5 +1,6 @@
 import pytest
 
+import language
 from language import detect_language
 
 SAMPLES = {
@@ -33,3 +34,41 @@ def test_too_little_text_is_undetermined(text):
 def test_links_and_tags_do_not_count():
     r = detect_language("<URL> <EMAIL> https://www.example.com/the/and/you/your/for " * 5)
     assert r["code"] == "und"
+
+
+def _script_counts_by_name(text: str) -> dict[str, int]:
+    """The reading before the ASCII short cut: every letter by its Unicode name."""
+    import unicodedata
+
+    counts: dict[str, int] = {}
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        name = unicodedata.name(ch, "")
+        lang = next((code for key, code in language._SCRIPT_LANG if name.startswith(key)), "latin")
+        counts[lang] = counts.get(lang, 0) + 1
+    return counts
+
+
+def test_the_ascii_short_cut_counts_scripts_exactly_as_the_unicode_names_do():
+    # Every character below U+3000 alone, so none is read differently.
+    for cp in range(0x3000):
+        ch = chr(cp)
+        assert language._script_counts(ch) == _script_counts_by_name(ch), hex(cp)
+    everything = "".join(map(chr, range(0x3000)))
+    samples = [
+        everything,
+        everything[::-1],
+        "",
+        "1234 !? \n\t",
+        "Hello, Привет, 你好, こんにちは, 안녕하세요, مرحبا, שלום, Γειά, नमस्ते, สวัสดี",
+        "Привет Hello",  # the order of first sight decides a tie
+        "Hello Привет",
+        "ab вг",
+        "вг ab",
+        "ＡＢＣ fullwidth ｶﾀｶﾅ 𝐛𝐨𝐥𝐝 \U0001f600 \U00020000 ß ı İ ſ K",
+        *SAMPLES.values(),
+    ]
+    for text in samples:
+        got, want = language._script_counts(text), _script_counts_by_name(text)
+        assert got == want and list(got) == list(want), text[:40]
