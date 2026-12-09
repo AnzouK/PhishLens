@@ -24,6 +24,7 @@ import re
 import unicodedata
 from urllib.parse import quote, unquote, urlsplit
 
+import settings
 from auth_headers import org_domain, sender_domain
 from known_domains import CLOUD_FILE_HOSTS, USER_CONTENT_HOSTS, WELL_KNOWN
 
@@ -242,15 +243,43 @@ def well_known_link(url: str) -> bool:
     return host in WELL_KNOWN or org_domain(host) in WELL_KNOWN
 
 
+# Links every bulk email carries at the bottom: unsubscribe, preferences,
+# privacy and legal pages, in English, French, Spanish and German. Read in
+# the address after the organisational domain.
+_FOOTER_LINK_RE = re.compile(
+    r"unsubscri|unsub(?![a-z])|opt[-_]?out|desabon|desinscri|preferences?(?![a-z])"
+    r"|privacy|confidentialite|legal|terms(?![a-z])|conditions|(?<![a-z])cg[uv](?![a-z])"
+    r"|cookies?(?![a-z])|abmeld|datenschutz|impressum|darse-?de-?baja|privacidad",
+    re.IGNORECASE,
+)
+
+
+def footer_link(url: str) -> bool:
+    """Return True for an unsubscribe, preferences or legal link (see above)."""
+    host = link_host(url)
+    sub = host[: -len(org_domain(host))] if host else ""
+    rest = browser_url(url).split("://", 1)[-1].partition("/")[2]
+    return bool(_FOOTER_LINK_RE.search(sub + "/" + unquote(rest[:500])))
+
+
 def link_profile(urls: list[str], from_header: str) -> dict[str, int]:
     """Count distinct links by where they go.
 
     The buckets are the sender's own domain ("aligned"), large known sites,
     public file hosts, click tracking and everything else.
+
+    With ALIGNED_IGNORES_FOOTER_LINKS (off by default), an unsubscribe or
+    legal link to the sender's domain is counted under "footer" instead of
+    "aligned": phishing sent from the attacker's own signed domain keeps
+    such a link to look like a newsletter, and that one link switched the
+    link rule off. The "footer" count only exists when the setting is on.
     """
     domain = sender_domain(from_header or "")
     own = org_domain(domain) if domain else ""
     counts = {"links": 0, "aligned": 0, "well_known": 0, "cloud": 0, "tracking": 0, "other": 0}
+    footers = settings.ALIGNED_IGNORES_FOOTER_LINKS
+    if footers:
+        counts["footer"] = 0
     for url in dict.fromkeys(urls):
         host = _host(url)
         # Only real links reach this point, so a path ending in ".css" is not
@@ -261,7 +290,7 @@ def link_profile(urls: list[str], from_header: str) -> dict[str, int]:
         org = org_domain(host)
         counts["links"] += 1
         if own and org == own:
-            counts["aligned"] += 1
+            counts["footer" if footers and footer_link(url) else "aligned"] += 1
         elif org in TRACKING:
             counts["tracking"] += 1
         elif on_cloud_file_host(url):
