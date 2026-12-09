@@ -398,13 +398,22 @@ def text_agent(body: str) -> float:
     the model learned them as a sign, and removing them alone took
     padded phishing from 0.98 to 0.05 on the public benchmark. Neither
     adding nor removing such characters can lower the score. One model
-    call when the two readings are the same (most mail)."""
-    body = body or ""
-    if without_invisible(body) == collapse_invisible(body):
-        return float(predict_proba_batch([body])[0, 1])
-    shown = float(predict_proba_batch([body], clean=True)[0, 1])
-    written = float(predict_proba_batch([body], clean=False)[0, 1])
-    return max(shown, written)
+    call in every case: a single text when the two readings are the same
+    (most mail), else both readings in one batch of two.
+
+    A variation selector after an emoji is enough to make the readings
+    differ. Both are still scored then: the model saw emoji as written
+    during training, and dropping that reading would move scores that
+    only a benchmark can check."""
+    shown, written = without_invisible(body or ""), collapse_invisible(body or "")
+    readings = [shown] if shown == written else [shown, written]
+    return float(_score_readings(readings)[:, 1].max())
+
+
+def _score_readings(readings: list[str]) -> np.ndarray:
+    """N x 2 probabilities for texts whose invisible characters are
+    already handled (predict_proba_batch would strip them again)."""
+    return _proba(STATE["tokenizer"], STATE["model"], STATE["device"], _meta(), readings)
 
 
 def explain(body: str) -> list[dict[str, Any]]:

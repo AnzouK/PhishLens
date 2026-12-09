@@ -115,6 +115,17 @@ def test_text_agent_is_a_float_and_handles_empty_text(loaded):
     assert isinstance(text_model.text_agent("hello"), float)
 
 
+def test_two_readings_cost_one_model_call(loaded, monkeypatch):
+    runs = []
+    model = loaded["model"]
+    monkeypatch.setitem(loaded, "model", lambda **kw: runs.append(1) or model(**kw))
+    padded = "verify your account" + "\u200b" * 5 + " now"
+    alone = [text_model.predict_proba_batch([padded], clean=c)[0, 1] for c in (True, False)]
+    runs.clear()
+    assert text_model.text_agent(padded) == pytest.approx(max(alone))
+    assert runs == [1]
+
+
 def test_explain_orders_by_weight_and_keeps_at_least_five(loaded):
     class Exp:
         def as_list(self, label):

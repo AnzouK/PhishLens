@@ -180,21 +180,39 @@ def test_collapse_cases_shared_with_the_extension(case):
 
 
 def test_text_model_keeps_higher_reading(monkeypatch):
-    def fake(texts, clean=True):
-        # As shown scores low, as written (padding kept) scores high.
-        p = 0.1 if clean else 0.95
-        return np.array([[1 - p, p] for _ in texts])
+    calls = []
 
-    monkeypatch.setattr(tm, "predict_proba_batch", fake)
-    assert tm.text_agent("Roofs ﻿﻿﻿ Metal") == pytest.approx(0.95)
+    def fake(readings):
+        # As shown scores low, as written (padding kept) scores high.
+        calls.append(list(readings))
+        return np.array([[0.9, 0.1], [0.05, 0.95]][: len(readings)])
+
+    monkeypatch.setattr(tm, "_score_readings", fake)
+    assert tm.text_agent("Roofs \ufeff\ufeff\ufeff Metal") == pytest.approx(0.95)
+    # both readings went to the model together, in one call
+    assert calls == [["Roofs  Metal", "Roofs \ufeff Metal"]]
+
+
+def test_text_model_runs_once_on_plain_text(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        tm, "_score_readings", lambda r: calls.append(list(r)) or np.array([[0.5, 0.5]])
+    )
+    assert tm.text_agent("plain text") == pytest.approx(0.5)
+    assert tm.text_agent("") == pytest.approx(0.5)
+    assert calls == [["plain text"], [""]]
+
+
+def test_emoji_variation_selector_still_gets_both_readings(monkeypatch):
+    # kept on purpose until a benchmark says the second reading is useless
     calls = []
     monkeypatch.setattr(
         tm,
-        "predict_proba_batch",
-        lambda t, clean=True: calls.append(clean) or np.array([[0.5, 0.5]]),
+        "_score_readings",
+        lambda r: calls.append(list(r)) or np.array([[0.8, 0.2], [0.7, 0.3]]),
     )
-    tm.text_agent("plain text")
-    assert calls == [True]
+    assert tm.text_agent("Thanks \u2764\ufe0f") == pytest.approx(0.3)
+    assert calls == [["Thanks \u2764", "Thanks \u2764\ufe0f"]]
 
 
 def test_tag_cut_by_the_extension_limit_only():
