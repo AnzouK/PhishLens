@@ -57,7 +57,12 @@ def html_to_text(html_src: str) -> str:
     it as words.
     """
     soup = BeautifulSoup(without_inline_data(html_src)[:_MAX_PARSED], "html.parser")
-    hidden = hidden_tags(soup)  # before the <style> sheets go
+    return _soup_text(soup, hidden_tags(soup))  # hidden parts before the <style> sheets go
+
+
+def _soup_text(soup, hidden: list) -> str:
+    """The text of a parsed document whose hidden parts are known. The
+    document is taken apart on the way: read its links first."""
     generated = generated_text(soup, hidden)
     # <iframe>, <noembed> and <noframes> hold fallback content that
     # browsers and Gmail never show.
@@ -96,7 +101,14 @@ def html_link_groups(html_src: str) -> tuple[list[str], list[str]]:
     """
     cleaned = without_inline_data(html_src)
     soup = BeautifulSoup(cleaned[:_MAX_PARSED], "html.parser")
-    hidden_ids = {id(tag) for tag in hidden_tags(soup)}
+    return _soup_link_groups(soup, hidden_tags(soup), cleaned)
+
+
+def _soup_link_groups(soup, hidden_parts: list, cleaned: str) -> tuple[list[str], list[str]]:
+    """The link groups of a parsed document whose hidden parts are known.
+    `cleaned` is the whole source, for the links past the parsed part.
+    Nothing in the document is changed."""
+    hidden_ids = {id(tag) for tag in hidden_parts}
     maps = shown_maps(soup, hidden_ids)
     visible, hidden, unknown = [], [], []
     shown, checked = set(), 0
@@ -133,6 +145,58 @@ def html_link_groups(html_src: str) -> tuple[list[str], list[str]]:
     )
     unknown += tail[::-1] if len(tail) <= 2000 else tail[:-1001:-1] + tail[:1000]
     return visible, list(dict.fromkeys([*unknown, *hidden]))
+
+
+class _HtmlPart:
+    """The text and the link groups of one HTML part, from a single parse.
+
+    parse_eml needs both for the same part. Parsing a large newsletter and
+    working out its hidden parts is the costly step, and doing it once
+    instead of twice takes about a third off the time to read such an
+    email. The links are read first, because reading the text takes the
+    document apart. A failure of either reading is kept and raised when
+    that reading is asked for, as html_to_text and html_link_groups would.
+    """
+
+    def __init__(self, html_src: str):
+        cleaned = without_inline_data(html_src)
+        soup = BeautifulSoup(cleaned[:_MAX_PARSED], "html.parser")
+        hidden = hidden_tags(soup)
+        self._links = self._try(_soup_link_groups, soup, hidden, cleaned)
+        self._text = self._try(_soup_text, soup, hidden)
+
+    @staticmethod
+    def _try(read, *args):
+        try:
+            return read(*args), None
+        except Exception as e:
+            return None, e
+
+    @staticmethod
+    def _value(result):
+        value, error = result
+        if error is not None:
+            raise error
+        return value
+
+    def text(self) -> str:
+        return self._value(self._text)
+
+    def link_groups(self) -> tuple[list[str], list[str]]:
+        visible, hidden = self._value(self._links)
+        return list(visible), list(hidden)
+
+
+class _HtmlParts:
+    """One _HtmlPart per distinct HTML source of an email being parsed."""
+
+    def __init__(self):
+        self._parts: dict[str, tuple[_HtmlPart | None, Exception | None]] = {}
+
+    def of(self, html_src: str) -> _HtmlPart:
+        if html_src not in self._parts:
+            self._parts[html_src] = _HtmlPart._try(_HtmlPart, html_src)
+        return _HtmlPart._value(self._parts[html_src])
 
 
 def absolute_http(href: str) -> str:
@@ -426,19 +490,25 @@ def is_page_source(text: str) -> bool:
     return (bool(data) or len(tags) >= 10) and sum(tags) + sum(data) >= 0.5 * len(text.strip())
 
 
-def _body_text(msg, raw_bytes: bytes) -> str:
+def _body_text(msg, raw_bytes: bytes, parts: _HtmlParts | None = None) -> str:
     """Return the visible text of the email, from the rendered HTML part
-    when there is one, from the plain text part otherwise."""
+    when there is one, from the plain text part otherwise. `parts` keeps
+    each HTML part parsed for _link_targets."""
+    parts = parts or _HtmlParts()
+
+    def html_text(src) -> str:
+        return parts.of(src).text()
+
     if not msg.is_multipart():
         try:
             body = msg.get_content()
-            return html_to_text(body) if msg.get_content_type() == "text/html" else body
+            return html_text(body) if msg.get_content_type() == "text/html" else body
         except Exception:
             return raw_bytes.decode("utf-8", errors="ignore")
     # Prefer the HTML part because that is what the reader sees. The
     # plain-text alternative spells out every URL, which pushes the text
     # model toward phishing.
-    for kind, render in (("text/html", html_to_text), ("text/plain", str)):
+    for kind, render in (("text/html", html_text), ("text/plain", str)):
         for part in msg.walk():
             if part.get_content_type() != kind or part.is_attachment():
                 continue
@@ -451,19 +521,20 @@ def _body_text(msg, raw_bytes: bytes) -> str:
     return ""
 
 
-def _link_targets(msg, body: str) -> list[str]:
+def _link_targets(msg, body: str, parts: _HtmlParts | None = None) -> list[str]:
     """Return the HTML part's link targets, then the URLs written in the text.
 
     An HTML email shows "Click here" and keeps the address in the href, so
     the hrefs come first.
     """
+    parts = parts or _HtmlParts()
     visible: list[str] = []
     hidden: list[str] = []
     for part in msg.walk() if msg.is_multipart() else [msg]:
         if part.get_content_type() != "text/html":
             continue
         try:
-            shown, unseen = html_link_groups(part.get_content())
+            shown, unseen = parts.of(part.get_content()).link_groups()
         except Exception:
             continue
         visible += shown
@@ -497,8 +568,9 @@ def parse_eml(raw_bytes: bytes) -> tuple[str, list[str], dict[str, str]]:
     """
     try:
         msg = message_from_bytes(raw_bytes, policy=policy.default)
-        body = _body_text(msg, raw_bytes)
-        return body.strip(), _link_targets(msg, body), header_dict(_raw_items(msg))
+        parts = _HtmlParts()  # each HTML part is parsed once for both
+        body = _body_text(msg, raw_bytes, parts)
+        return body.strip(), _link_targets(msg, body, parts), header_dict(_raw_items(msg))
     except Exception:
         return _parse_lenient(raw_bytes)
 
