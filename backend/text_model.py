@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 
 import model_cache
+import settings
 from language import FUNCTION_WORDS
 from settings import (
     CLASS_NAMES,
@@ -409,7 +410,48 @@ def text_agent(body: str) -> float:
     only a benchmark can check."""
     shown, written = without_invisible(body or ""), collapse_invisible(body or "")
     readings = [shown] if shown == written else [shown, written]
+    if settings.TEXT_HEAD_TAIL:
+        # A third reading (and a fourth when the first two differ) for a
+        # text longer than the window, still in the same model call.
+        readings += [r for r in map(_head_and_tail, list(readings)) if r]
     return float(_score_readings(readings)[:, 1].max())
+
+
+def _head_and_tail(text: str) -> str | None:
+    """Return the start and the end of a text the model would cut, or None
+    when the whole text fits in its window.
+
+    The model reads max_length tokens and drops the rest, so the call to
+    action at the end of a long email is never seen. This reading keeps
+    the first TEXT_HEAD_TOKENS tokens and the last TEXT_TAIL_TOKENS, cut
+    in the text itself at token boundaries (TEXT_HEAD_TAIL, off by
+    default). The text is normalized first when the model wants it, so the
+    tokens counted here are the ones the model will see.
+    """
+    meta = _meta()
+    if meta["normalize"]:
+        text = normalize_text(text)
+    # Two places of the window go to the model's start and end marks.
+    window = int(meta["max_length"]) - 2
+    tail = settings.TEXT_TAIL_TOKENS
+    # The head gives up a few tokens so that head, line break and tail fit
+    # the window and the very end of the email is not cut again.
+    head = min(settings.TEXT_HEAD_TOKENS, window - tail - 1)
+    # A text this short cannot hold more tokens than the window.
+    if head < 1 or len(text) <= window:
+        return None
+    try:
+        enc = STATE["tokenizer"](
+            text, add_special_tokens=False, truncation=False, return_offsets_mapping=True
+        )
+        spans = [(a, b) for a, b in enc["offset_mapping"] if b > a]
+    except Exception as e:
+        # A tokenizer without offsets (not a "fast" one): no such reading.
+        logger.warning("head and tail reading not available: %s", type(e).__name__)
+        return None
+    if len(spans) <= window:
+        return None
+    return text[: spans[head - 1][1]] + "\n" + text[spans[-tail][0] :]
 
 
 def _score_readings(readings: list[str]) -> np.ndarray:

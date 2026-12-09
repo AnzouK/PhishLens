@@ -52,6 +52,7 @@ from starlette.concurrency import run_in_threadpool
 
 import feedback
 import fusion
+import settings
 import structured_agents
 import text_model
 from email_parsing import (
@@ -152,6 +153,8 @@ except Exception as _e:
 async def lifespan(_app: FastAPI):
     text_model.load()
     structured_agents.load()
+    if on := detection_candidates():
+        logger.warning("Detection candidates switched on: %s", ", ".join(on))
     # Load the model first so a slow PhishTank download can't delay startup.
     if _REPUTATION_AVAILABLE:
         try:
@@ -688,6 +691,21 @@ _PURGE_EVERY_S = 3600.0
 _last_purge = 0.0
 
 
+DETECTION_CANDIDATES = (
+    "IMPERSONATION_DOMAIN_RULE",
+    "IMPERSONATION_SHORT_BRANDS",
+    "BRAND_CCTLD_STRICT",
+    "URL_SHORTENER_SIGNAL",
+    "INBOX_CLOUD_LINK_RULE",
+    "TEXT_HEAD_TAIL",
+)
+
+
+def detection_candidates() -> list[str]:
+    """Names of the detection candidates that are on (all off by default)."""
+    return [name for name in DETECTION_CANDIDATES if getattr(settings, name)]
+
+
 def _purge_expired_caches() -> None:
     """Purge expired cache entries, at most once an hour.
 
@@ -722,6 +740,9 @@ def health():
     return {
         "status": "ok" if text_model.STATE else "starting",
         "version": VERSION,
+        # Only when a detection candidate is switched on (settings.py), so
+        # a benchmark run records what it measured.
+        **({"detection_candidates": on} if (on := detection_candidates()) else {}),
         "agents": {
             "text": "model" if text_model.STATE else "not_loaded",
             "url": "model" if structured_agents.url_model_ready() else "rules",
@@ -1097,6 +1118,8 @@ async def analyse(request: Request, req: AnalyseRequest):
     )
     text_used = len(body.split()) >= MIN_TEXT_WORDS
     links = link_profile(urls, headers.get("from", ""))
+    if settings.INBOX_CLOUD_LINK_RULE and path == settings.PATH_INBOX_SOFT:
+        path = settings.PATH_INBOX_SOFT_CLOUD
     verdict = fusion.decide_email(
         s.p_text,
         s.p_url,
@@ -1107,6 +1130,7 @@ async def analyse(request: Request, req: AnalyseRequest):
         strong_link=structured_agents.strong_link_sign(urls),
         text_override=text_model.override_threshold(),
         links_elsewhere=CRYPTO_LINK_RULE and links_elsewhere_only(links),
+        cloud_file_link=links["cloud"] > 0,
     )
     # Tell the interface when the link rule lifted the signed-sender
     # discount, since it shows a DKIM-signed or DMARC-verified badge next
@@ -1294,7 +1318,9 @@ async def _analyse_attachment(req: AttachmentRequest, client: str = "") -> dict[
         parent_trusted=parent_trusted,
         rep=rep,
         dropper=dropper,
-        url_rule_score=structured_agents.url_heuristic(urls),
+        # Without the shortener sign: it is too light to let the link
+        # score decide for a file.
+        url_rule_score=structured_agents.url_heuristic(urls, shorteners=False),
         text_override=text_model.override_threshold(),
     )
     _count_verdict(

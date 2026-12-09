@@ -42,6 +42,8 @@ FORCING_SIGNS = (
     "confirmed_link",
     "safe_browsing",
     "links_elsewhere",
+    # Only on PATH_INBOX_SOFT_CLOUD (INBOX_CLOUD_LINK_RULE, off by default).
+    "cloud_file_link",
 )
 
 
@@ -170,6 +172,7 @@ def decide_email(
     strong_link: bool = False,
     text_override: float = HIGH_CONF_OVERRIDE,
     links_elsewhere: bool = False,
+    cloud_file_link: bool = False,
 ) -> Verdict:
     """Decide an email's verdict.
 
@@ -196,6 +199,9 @@ def decide_email(
         "safe_browsing": rep.gsb_hit,
         # links_elsewhere is only set when CRYPTO_LINK_RULE is on.
         "links_elsewhere": links_elsewhere and p_text >= CRYPTO_LINK_TEXT_MIN,
+        # A link to a public file host under wording that was read and
+        # looks like phishing (INBOX_CLOUD_LINK_RULE).
+        "cloud_file_link": cloud_file_link and text_used and p_text >= CRYPTO_LINK_TEXT_MIN,
     }
     forced_by = tuple(sign for sign in path.forcing if signs[sign])
     high_conf = bool(forced_by)

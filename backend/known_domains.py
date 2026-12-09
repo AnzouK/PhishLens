@@ -16,6 +16,10 @@ CLOUD_FILE_HOSTS  hosts where anyone can publish a file or a page: a link
 USER_CONTENT_HOSTS  the parts of large known sites where anyone can
                   publish a form or a document (forms.office.com...), or
                   that only send the reader elsewhere (l.facebook.com).
+URL_SHORTENERS    hosts that only redirect (bit.ly...), read when
+                  URL_SHORTENER_SIGNAL is on.
+BRAND_HOME_CCTLDS the country codes a local brand has its name under,
+                  read when BRAND_CCTLD_STRICT is on.
 
 Names are matched as whole words, lower case, accents removed. A brand's
 domains are matched on the first label of the organisational domain
@@ -194,3 +198,71 @@ SUSPICIOUS_TLDS = frozenset(
         "cf",
     }
 )
+
+# URL shorteners: the address shown says nothing about where the link
+# goes. Only read when URL_SHORTENER_SIGNAL is on (settings.py).
+URL_SHORTENERS = frozenset(
+    [
+        "bit.ly",
+        "tinyurl.com",
+        "goo.gl",
+        "ow.ly",
+        "is.gd",
+        "v.gd",
+        "buff.ly",
+        "rebrand.ly",
+        "cutt.ly",
+        "shorturl.at",
+        "t.ly",
+        "rb.gy",
+        "tiny.cc",
+        "s.id",
+        "bl.ink",
+        "urlz.fr",
+        "qrco.de",
+    ]
+)
+
+# Country codes under which a local brand really has its own name, for
+# BRAND_CCTLD_STRICT (settings.py). A brand that is not listed keeps every
+# home-market country code (sender_trust._HOME_CCTLDS): the worldwide ones
+# (PayPal, DHL, Amazon...) and those with branches in many countries.
+BRAND_HOME_CCTLDS: dict[str, frozenset[str]] = {
+    name: frozenset(codes.split())
+    for name, codes in {
+        "usps": "",
+        "chronopost": "fr",
+        "colissimo": "fr",
+        "la poste": "fr",
+        "ameli": "fr",
+        "assurance maladie": "fr",
+        "caf": "fr",
+        "france travail": "fr",
+        "edf": "fr",
+        "sfr": "fr",
+        "bouygues": "fr",
+        "credit agricole": "fr",
+        "societe generale": "fr",
+        "la banque postale": "fr",
+        "boursorama": "fr",
+        "leboncoin": "fr",
+        "leclerc": "fr",
+        "correos": "es",
+        "ctt": "pt",
+        "deutsche post": "de",
+        "poste italiane": "it",
+        "postnl": "nl be",
+        "bpost": "be",
+        "royal mail": "uk",
+        "gtbank": "ng",
+        "zenith bank": "ng",
+        "access bank": "ng",
+        "first bank": "ng",
+        "uba": "ng",
+        "opay": "ng",
+        "palmpay": "ng",
+        "moniepoint": "ng",
+        "kuda": "ng",
+        "paystack": "ng",
+    }.items()
+}

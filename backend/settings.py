@@ -181,6 +181,13 @@ PATH_DMARC = TrustPath(
     "dmarc_verified", text_factor=0.5, threshold=0.65, forcing=("safe_browsing", "links_elsewhere")
 )
 PATH_INBOX_SOFT = TrustPath("gmail_inbox_soft", text_factor=0.6, threshold=0.62)
+# The same path when INBOX_CLOUD_LINK_RULE is on (see below).
+PATH_INBOX_SOFT_CLOUD = TrustPath(
+    "gmail_inbox_soft",
+    text_factor=0.6,
+    threshold=0.62,
+    forcing=("safe_browsing", "cloud_file_link"),
+)
 PATH_OUTLOOK_INTERNAL = TrustPath("outlook_internal", text_factor=0.6, threshold=0.62)
 PATH_DEFAULT = TrustPath(
     "default",
@@ -201,6 +208,60 @@ TRUSTED_META_CEILING = 0.05
 # (docs/evaluation.md). CRYPTO_LINK_RULE=0 turns it off.
 CRYPTO_LINK_RULE = os.environ.get("CRYPTO_LINK_RULE", "1") != "0"
 CRYPTO_LINK_TEXT_MIN = 0.5
+
+
+# Detection candidates. Each one changes verdicts, so each is OFF until a
+# benchmark on real mail shows more phishing caught and no new false
+# alarm (docs/evaluation.md). They are settings so that a measured rule
+# can be switched on without a new release. /health lists the ones that
+# are on ("detection_candidates").
+def _on(name: str) -> bool:
+    return os.environ.get(name, "0") == "1"
+
+
+# A brand name in the From: DOMAIN ("paypal-secure.example",
+# "paypa1.example", "micr0soft-login.example") when the brand does not own
+# that domain, close misspellings included (sender_trust.brand_in_domain).
+# Counts like a brand in the display name. Risk: a real company whose
+# name contains or resembles a brand ("apply.example" next to "apple").
+IMPERSONATION_DOMAIN_RULE = _on("IMPERSONATION_DOMAIN_RULE")
+
+
+def _domains(value: str) -> frozenset[str]:
+    return frozenset(d.strip().lower().strip(".") for d in value.split(",") if d.strip())
+
+
+# Organisational domains the rule above never flags, separated by commas
+# ("paypal-partner.example,range.example"). WELL_KNOWN, the allowlist and
+# the brands' own domains are always left alone.
+IMPERSONATION_DOMAIN_ALLOW = _domains(os.environ.get("IMPERSONATION_DOMAIN_ALLOW", ""))
+# Brands of three letters or fewer (DHL, UPS, EDF...) also match in any
+# case when they are the first word of the display name ("Dhl Express").
+# Elsewhere in the name they still need capitals. Risk: a sender whose
+# name starts with the same letters as a word ("Ups and downs").
+IMPERSONATION_SHORT_BRANDS = _on("IMPERSONATION_SHORT_BRANDS")
+# A local brand owns its name only under the country codes declared for
+# it (known_domains.BRAND_HOME_CCTLDS) instead of every home-market one:
+# "Chronopost <x@chronopost.de>" is then an impostor. Risk: a real
+# foreign branch missing from the table.
+BRAND_CCTLD_STRICT = _on("BRAND_CCTLD_STRICT")
+# A link through a URL shortener (known_domains.URL_SHORTENERS) adds 0.20
+# to the rule score of the links. It is never a strong link sign and does
+# not count towards the rule score an attachment needs. Risk: newsletters
+# and social posts use shorteners too.
+URL_SHORTENER_SIGNAL = _on("URL_SHORTENER_SIGNAL")
+# On the gmail_inbox_soft path, a link to a public file host
+# (known_domains.CLOUD_FILE_HOSTS) with phishing-like wording (text score
+# of CRYPTO_LINK_TEXT_MIN or more) forces the verdict, as the link rule
+# does on the signed paths. Risk: a real shared file with urgent wording.
+INBOX_CLOUD_LINK_RULE = _on("INBOX_CLOUD_LINK_RULE")
+# A text longer than the model's window is also read as its first
+# TEXT_HEAD_TOKENS tokens followed by its last TEXT_TAIL_TOKENS, and the
+# higher score is kept: the call to action of a long email is often at
+# the end. Risk: a long legitimate email with a footer that reads like
+# phishing; one more model input per long email.
+TEXT_HEAD_TAIL = _on("TEXT_HEAD_TAIL")
+TEXT_HEAD_TOKENS, TEXT_TAIL_TOKENS = 192, 64
 
 # A Safe Browsing match lifts the URL score to at least GSB_URL_FLOOR.
 # Other threat feeds blend in with REP_BLEND.

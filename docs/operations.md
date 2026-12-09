@@ -284,6 +284,25 @@ instance's memory, exactly like the download it replaces.
 
 The rest is in `backend/settings.py`.
 
+### Detection candidates
+
+Six rules that would catch more phishing are in the code but switched
+off. Each one changes verdicts, so each stays off until a benchmark on
+real mail shows more phishing caught and no new false alarm
+([evaluation](evaluation.md)). They are settings so that a measured rule
+can be switched on without a new release: set the variable to `1`.
+`/health` then lists the ones that are on (`detection_candidates`), and
+the server logs them at startup.
+
+| Variable | What it changes when on | What to measure first |
+| --- | --- | --- |
+| `IMPERSONATION_DOMAIN_RULE` | A brand name in the sender's domain (`paypal-secure.example`, `paypa1.example`, one letter off for names of five letters or more) when the brand does not own that domain counts like a brand in the display name: the verdict is phishing | Real senders whose domain holds or resembles a brand (a word one letter from `apple`, a company called `steam-...`). `IMPERSONATION_DOMAIN_ALLOW` lists the domains to leave alone, separated by commas |
+| `IMPERSONATION_SHORT_BRANDS` | Brands of three letters or fewer (DHL, UPS, EDF, SFR, CAF, UBA, MTN, DPD...) also match in lower or mixed case when they are the first word of the display name (`Dhl Express`) | Senders whose name starts with the same letters as an ordinary word (`Ups and downs`) |
+| `BRAND_CCTLD_STRICT` | A local brand owns its name only under the country codes of `BRAND_HOME_CCTLDS` in `backend/known_domains.py` (`Chronopost` at `chronopost.de` becomes an impostor) | A real foreign branch missing from that table |
+| `URL_SHORTENER_SIGNAL` | A link through a URL shortener (`bit.ly`, `tinyurl.com`...) adds 0.20 to the rule score of the links. It is never a strong link sign and does not count for an attachment's links | Newsletters and social posts that use shorteners: the link score moves, so does the fused score |
+| `INBOX_CLOUD_LINK_RULE` | In Gmail's inbox (`gmail_inbox_soft` path), a link to a public file host (`storage.googleapis.com`, `*.web.app`, `*.pages.dev`...) with a wording score of 0.5 or more forces the verdict (`forced_by: cloud_file_link`) | Real shared files and hosted pages sent with urgent wording |
+| `TEXT_HEAD_TAIL` | A text longer than the model's 256 tokens is also read as its first 192 tokens followed by its last 64 (a few less at the head so both fit the window), and the higher score is kept | Long legitimate mail whose footer reads like phishing; the time per scan (one more model input for each long email). The "Why?" panel still explains the usual reading |
+
 ## Observe
 
 `GET /health` reports the version, which agents run a model or rules,

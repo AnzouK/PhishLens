@@ -17,9 +17,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import model_cache
+import settings
 from auth_headers import org_domain
 from email_parsing import urls_in_text
-from known_domains import SUSPICIOUS_TLDS
+from known_domains import SUSPICIOUS_TLDS, URL_SHORTENERS
 from link_alignment import authority_of, browser_url, ip_host, on_cloud_file_host, well_known_link
 from link_alignment import link_host as _host
 from sender_trust import impersonated_brand, sender_domain
@@ -165,12 +166,17 @@ def _init_agent(stem: str, env_var: str, factory):
         return None
 
 
-def url_heuristic(urls: list[str]) -> float:
+def url_heuristic(urls: list[str], shorteners: bool = True) -> float:
     """Score the worst URL with simple rules.
 
     The rules look at plain http, a raw IP host, "@" in the URL, length,
     suspicious TLDs, credential keywords and files on public cloud hosts.
+    With URL_SHORTENER_SIGNAL a link through a URL shortener adds 0.20;
+    `shorteners=False` leaves that out, for the rule score that lets an
+    attachment's links decide (fusion.url_confirmed): a shortener is a
+    light sign, never a concrete one.
     """
+    count_shorteners = shorteners and settings.URL_SHORTENER_SIGNAL
     bad = 0.0
     for u in urls:
         score = 0.0
@@ -191,10 +197,17 @@ def url_heuristic(urls: list[str]) -> float:
             score += 0.10
         if on_cloud_file_host(u):
             score += 0.45
+        if count_shorteners and on_shortener(host):
+            score += 0.20
         if well_known_link(u):
             score = min(score, 0.10)
         bad = max(bad, min(score, 1.0))
     return bad
+
+
+def on_shortener(host: str) -> bool:
+    """Return True for the host of a URL shortener (bit.ly, tinyurl.com...)."""
+    return host in URL_SHORTENERS or host.removeprefix("www.") in URL_SHORTENERS
 
 
 def _has_userinfo(url: str) -> bool:

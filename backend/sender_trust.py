@@ -16,8 +16,9 @@ import unicodedata
 from email.utils import getaddresses
 from typing import Any
 
+import settings
 from auth_headers import SHARED_SUFFIXES, org_domain, sender_domain, sender_domains
-from known_domains import BRANDS, WELL_KNOWN
+from known_domains import BRAND_HOME_CCTLDS, BRANDS, WELL_KNOWN
 from trusted_domains import TRUSTED_DOMAINS
 from unicode_text import without_invisible
 
@@ -124,10 +125,12 @@ _HOME_CCTLDS = frozenset(
 )
 
 
-def _brand_owns(brand_domains: frozenset[str], domain: str) -> bool:
+def _brand_owns(brand_domains: frozenset[str], domain: str, brand: str | None = None) -> bool:
     """Return True if `domain` belongs to the brand (see _BRAND_TLDS).
 
     A customer subdomain on a shared host, like paypal.duckdns.org, never does.
+    With BRAND_CCTLD_STRICT, a brand listed in BRAND_HOME_CCTLDS owns its
+    name only under the country codes declared there.
     """
     org = org_domain(domain)
     if not org:
@@ -138,9 +141,131 @@ def _brand_owns(brand_domains: frozenset[str], domain: str) -> bool:
     if rest in SHARED_SUFFIXES or label not in brand_domains:
         return False
     tld = org.rsplit(".", 1)[-1]
-    if tld in _BRAND_TLDS or tld in _HOME_CCTLDS:
+    home = _HOME_CCTLDS
+    if settings.BRAND_CCTLD_STRICT and brand in BRAND_HOME_CCTLDS:
+        home = BRAND_HOME_CCTLDS[brand]
+    if tld in _BRAND_TLDS or tld in home:
         return True
     return org in WELL_KNOWN or org in TRUSTED_DOMAINS
+
+
+# What a brand is called inside a domain name: its name when it is one
+# word ("paypal") and the long labels it sends from ("ubagroup",
+# "labanquepostale", "facebookmail"). Names of three letters or fewer are
+# left out ("ups" and "caf" are parts of too many words), and so are the
+# short labels that are ordinary words ("live", "office", "meta") and the
+# names in several words glued together ("firstbank" is also other banks).
+_DOMAIN_NAMES: dict[str, frozenset[str]] = {
+    brand: frozenset(
+        n
+        for n in {brand, *(d for d in domains if "." not in d and len(d) >= 8)}
+        if len(n) >= 4 and n.replace("-", "").isalnum()
+    )
+    for brand, domains in BRANDS.items()
+}
+# Words impostors put next to the brand in one label ("paypalsecure",
+# "loginmicrosoft"). Only these are accepted as the rest of the label, so
+# "applebees" or "pineapple" are not read as Apple.
+_BAIT_WORDS = frozenset(
+    [
+        "account",
+        "accounts",
+        "alert",
+        "alerts",
+        "billing",
+        "client",
+        "clients",
+        "confirm",
+        "help",
+        "id",
+        "info",
+        "login",
+        "mail",
+        "online",
+        "pay",
+        "secure",
+        "security",
+        "service",
+        "services",
+        "signin",
+        "support",
+        "team",
+        "update",
+        "verification",
+        "verify",
+    ]
+)
+# Digits read as the letters they are typed for ("paypa1", "micr0soft").
+_DIGIT_LETTERS = (str.maketrans("013457", "oleast"), str.maketrans("013457", "oieast"))
+
+
+def _one_edit_apart(a: str, b: str) -> bool:
+    """Return True when one insertion, deletion, substitution or swap of
+    two neighbouring letters turns `a` into `b` (and they differ)."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    if len(a) == len(b):
+        if a[i + 1 :] == b[i + 1 :]:
+            return True  # one letter replaced
+        return a[i + 2 :] == b[i + 2 :] and a[i : i + 2] == b[i : i + 2][::-1]  # two swapped
+    return a[i:] == b[i + 1 :]  # one letter added
+
+
+def _label_shows(label: str, name: str) -> bool:
+    """Return True when the label is the brand name or has it as a whole
+    part ("paypal", "paypal-secure", "pay-pal" for "paypal")."""
+    return name in re.split(r"[^a-z0-9]+", label) or label.replace("-", "") == name.replace("-", "")
+
+
+def _label_resembles(label: str, name: str) -> bool:
+    """Return True when the label reads like the brand name without being
+    it: the name glued to a bait word, written with digits, or one edit
+    away. Names under five letters are too short for that."""
+    if len(name) < 5:
+        return False
+    joined = label.replace("-", "")
+    if joined.startswith(name) and joined[len(name) :] in _BAIT_WORDS:
+        return True
+    if joined.endswith(name) and joined[: -len(name)] in _BAIT_WORDS:
+        return True
+    for token in re.split(r"[^a-z0-9]+", label):
+        if any(c.isdigit() for c in token) and name in {token.translate(t) for t in _DIGIT_LETTERS}:
+            return True
+        if len(token) >= 5 and token.isalpha() and _one_edit_apart(token, name):
+            return True
+    return False
+
+
+def brand_in_domain(domain: str) -> str | None:
+    """Return the brand a sender's DOMAIN shows when the brand doesn't own it.
+
+    "paypal-secure.example", "paypalsecure.example" and "paypa1.example"
+    give "paypal"; a name of five letters or more also matches one edit
+    away ("paypall", "micorsoft"). Only the organisational label is read,
+    never a subdomain. A domain that belongs to any brand, a WELL_KNOWN or
+    allowlisted one, and those of IMPERSONATION_DOMAIN_ALLOW are left
+    alone. Used when IMPERSONATION_DOMAIN_RULE is on.
+    """
+    org = org_domain(domain)
+    if not org or "." not in org:
+        return None
+    if org in WELL_KNOWN or is_trusted_domain(org) or org in settings.IMPERSONATION_DOMAIN_ALLOW:
+        return None
+    if any(_brand_owns(domains, org, brand) for brand, domains in BRANDS.items()):
+        return None
+    label = org.partition(".")[0]
+    # The exact name first, so "paypal-secure" is PayPal before it is a
+    # misspelling of anything else.
+    for claims in (_label_shows, _label_resembles):
+        for brand, names in _DOMAIN_NAMES.items():
+            if any(claims(label, name) for name in names):
+                return brand
+    return None
 
 
 # Services that send on a person's behalf and put that person's address
@@ -196,12 +321,27 @@ def _display_names(header: str) -> str:
     '"PayPal\\" <x@evil.example'), and comments such as
     '<x@evil.example> (PayPal (Support))'.
     """
+    return " ".join(_display_name_list(header))
+
+
+def _display_name_list(header: str) -> list[str]:
     names = [name for name, _addr in getaddresses([header]) if name]
     if "<" in header:
         names.append(_ANGLE_ADDR_RE.sub(" ", header.rpartition("<")[0]))
     if "(" in header:
         names.append(_comments(header))
-    return " ".join(names)
+    return names
+
+
+def _first_words(names: list[str]) -> set[str]:
+    """Return the first word of each display name, folded like _plain_words
+    ("Dhl" in "Dhl Express", "caf" in "caf.fr")."""
+    first = set()
+    for name in names:
+        words = _plain_words(name).replace(".", " ").split()
+        if words:
+            first.add(words[0])
+    return first
 
 
 # A person's address inside a display name, on any domain, since a
@@ -216,6 +356,11 @@ def impersonated_brand(from_header: str) -> str | None:
     "Chronopost <info@qdsoddsmn.us>" gives "chronopost". Names are matched
     as whole words against known_domains.BRANDS. Brands of three letters or
     fewer only match in capitals, so "UPS" counts and "ups" doesn't.
+
+    Three settings, all off by default, widen this (settings.py):
+    IMPERSONATION_SHORT_BRANDS (a short brand as the first word, in any
+    case), BRAND_CCTLD_STRICT (_brand_owns) and IMPERSONATION_DOMAIN_RULE
+    (a brand in the sender's domain, brand_in_domain).
     """
     # Read the whole value as header_dict stored it (spaces collapsed,
     # 8,000 characters).
@@ -237,13 +382,35 @@ def impersonated_brand(from_header: str) -> str | None:
         rest = _WEBMAIL_IN_NAME_RE.sub(" ", name)
         if rest != name and re.search(r"[^\W\d_]{2}", rest):
             name = rest
+    first = (
+        _first_words(_display_name_list(header)) if settings.IMPERSONATION_SHORT_BRANDS else set()
+    )
+    brand = _brand_in_name(name, addresses, first)
+    if brand is None and settings.IMPERSONATION_DOMAIN_RULE:
+        for d in sorted(addresses):
+            brand = brand_in_domain(d)
+            if brand:
+                break
+    return brand
+
+
+def _brand_in_name(name: str, addresses: set[str], first_words: set[str]) -> str | None:
+    """Return the brand a display name shows over an address that isn't its own.
+
+    `first_words` is empty unless IMPERSONATION_SHORT_BRANDS is on.
+    """
     if not name.strip(' <>"\\'):
         return None
     words = _plain_words(name)
     upper = _plain_words(name, lower=False)
     for brand, domains in BRANDS.items():
-        found = f" {brand.upper()} " in upper if len(brand) <= 3 else f" {brand} " in words
-        if found and not all(_brand_owns(domains, d) for d in addresses):
+        if len(brand) <= 3:
+            # In capitals anywhere, or as the first word of the name in
+            # any case ("Dhl Express").
+            found = f" {brand.upper()} " in upper or brand in first_words
+        else:
+            found = f" {brand} " in words
+        if found and not all(_brand_owns(domains, d, brand) for d in addresses):
             return brand
     return None
 
