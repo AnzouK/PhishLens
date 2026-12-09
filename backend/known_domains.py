@@ -62,7 +62,9 @@ BRANDS: dict[str, frozenset[str]] = {
         "dhl": "dhl dpdhl deutschepost",
         "fedex": "fedex",
         "ups": "ups",
-        "usps": "usps",
+        # The Postal Service's staff and its security mailboxes write from
+        # usps.gov, a domain only a US government body can register.
+        "usps": "usps usps.gov",
         "dpd": "dpd dpdgroup",
         "coinbase": "coinbase",
         "binance": "binance",
@@ -226,14 +228,22 @@ URL_SHORTENERS = frozenset(
 # Country codes under which a local brand really has its own name, for
 # BRAND_CCTLD_STRICT (settings.py). A brand that is not listed keeps every
 # home-market country code (sender_trust._HOME_CCTLDS): the worldwide ones
-# (PayPal, DHL, Amazon...) and those with branches in many countries.
+# (PayPal, DHL, Amazon...) and those with branches in many countries
+# (BNP Paribas, Societe Generale: .de, .ch and .lu sites exist).
+# A code too many only costs the strict rule a little; a missing one
+# turns a real branch into an impostor. So a bank with a subsidiary in
+# the United Kingdom keeps "uk" even when that subsidiary is known under
+# another name (gtbankuk.com, zenith-bank.co.uk).
+# Checked in December 2026: credit-agricole.it and .de, mondialrelay.be,
+# chronopost.pt, e-leclerc.es, E.Leclerc shops in Spain and Portugal.
 BRAND_HOME_CCTLDS: dict[str, frozenset[str]] = {
     name: frozenset(codes.split())
     for name, codes in {
         "usps": "",
-        "chronopost": "fr",
+        "chronopost": "fr pt",
         "colissimo": "fr",
         "la poste": "fr",
+        "mondial relay": "fr be nl es pt",
         "ameli": "fr",
         "assurance maladie": "fr",
         "caf": "fr",
@@ -241,12 +251,11 @@ BRAND_HOME_CCTLDS: dict[str, frozenset[str]] = {
         "edf": "fr",
         "sfr": "fr",
         "bouygues": "fr",
-        "credit agricole": "fr",
-        "societe generale": "fr",
+        "credit agricole": "fr it de ch",
         "la banque postale": "fr",
         "boursorama": "fr",
         "leboncoin": "fr",
-        "leclerc": "fr",
+        "leclerc": "fr es pt",
         "correos": "es",
         "ctt": "pt",
         "deutsche post": "de",
@@ -254,14 +263,15 @@ BRAND_HOME_CCTLDS: dict[str, frozenset[str]] = {
         "postnl": "nl be",
         "bpost": "be",
         "royal mail": "uk",
-        "gtbank": "ng",
-        "zenith bank": "ng",
-        "access bank": "ng",
-        "first bank": "ng",
-        "uba": "ng",
+        "gtbank": "ng uk",
+        "zenith bank": "ng uk",
+        "access bank": "ng uk",
+        "first bank": "ng uk",
+        "uba": "ng uk",
+        "jumia": "ng",
         "opay": "ng",
         "palmpay": "ng",
-        "moniepoint": "ng",
+        "moniepoint": "ng uk",
         "kuda": "ng",
         "paystack": "ng",
     }.items()

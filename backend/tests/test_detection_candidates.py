@@ -404,10 +404,45 @@ def test_cctld_strict_on_a_local_brand_owns_only_its_declared_country_codes(on):
         "Royal Mail <x@royalmail.co.uk>",
     ):
         assert st.impersonated_brand(header) is None, header
+    # Branches abroad that exist.
+    for header in (
+        "Credit Agricole <info@credit-agricole.it>",
+        "Credit Agricole <info@credit-agricole.de>",
+        "E.Leclerc <info@e-leclerc.es>",
+        "E.Leclerc <info@e-leclerc.pt>",
+        "Chronopost <info@chronopost.pt>",
+        "Mondial Relay <info@mondialrelay.be>",
+        "Mondial Relay <info@mondialrelay.es>",
+        "GTBank <info@gtbank.co.uk>",
+        "Zenith Bank <info@zenithbank.co.uk>",
+        "Jumia <info@jumia.com.ng>",
+        "Societe Generale <info@societegenerale.de>",  # not in the table
+    ):
+        assert st.impersonated_brand(header) is None, header
+    for header, brand in (
+        ("Credit Agricole <info@credit-agricole.nl>", "credit agricole"),
+        ("Mondial Relay <info@mondialrelay.de>", "mondial relay"),
+        ("Jumia <info@jumia.fr>", "jumia"),
+        ("GTBank <info@gtbank.de>", "gtbank"),
+    ):
+        assert st.impersonated_brand(header) == brand, header
     # A brand that is not in the table keeps every home country code.
+    assert "societe generale" not in known_domains.BRAND_HOME_CCTLDS
     assert "paypal" not in known_domains.BRAND_HOME_CCTLDS
     assert st.impersonated_brand("PayPal <service@paypal.de>") is None
     assert st.impersonated_brand("DHL <noreply@dhl.ng>") is None
+
+
+def test_usps_owns_its_government_domain_whatever_the_settings(on):
+    """A false alarm of the rule that is always on: usps.gov is the Postal
+    Service's, and nobody else can register a .gov name."""
+    for header in ("USPS <privacy@usps.gov>", "USPS <x@email.usps.gov>", "USPS <x@usps.com>"):
+        assert st.impersonated_brand(header) is None, header
+    assert st.impersonated_brand("USPS <x@usps-gov.example>") == "usps"
+    assert st.impersonated_brand("PayPal <x@paypal.gov>") == "paypal"  # only USPS's own
+    on("BRAND_CCTLD_STRICT")
+    assert st.impersonated_brand("USPS <privacy@usps.gov>") is None
+    assert st.impersonated_brand("USPS <x@usps.fr>") == "usps"
 
 
 # URL_SHORTENER_SIGNAL
