@@ -249,29 +249,38 @@ def _pdf_text_layer(raw: bytes) -> tuple[list[str], int, int, list[str]]:
     """Read text and links from the first pages.
 
     Returns (chunks, pages read, page count, link annotations).
+
+    Once the text budget is full the remaining pages (up to the page
+    limit) are still asked for their links: a button on page 12 of a long
+    brochure is as clickable as one on page 1, and reading annotations
+    costs far less than laying out the text.
     """
     text_chunks: list[str] = []
     links: list[str] = []
     pages_read = 0
+    chars = 0
     with pdfplumber.open(io.BytesIO(raw)) as pdf:
         page_count = len(pdf.pages)
         for i, page in enumerate(pdf.pages):
             if i >= PDF_PAGE_LIMIT:
                 break
-            try:
-                t = page.extract_text() or ""
-                if t:
-                    text_chunks.append(t)
-                pages_read = i + 1
-            except Exception:
-                continue
+            text_full = chars >= MAX_EXTRACTED_TEXT
+            if text_full and len(links) >= MAX_EXTRACTED_URLS:
+                break
+            if not text_full:
+                try:
+                    t = page.extract_text() or ""
+                    if t:
+                        text_chunks.append(t)
+                        chars += len(t)
+                    pages_read = i + 1
+                except Exception:
+                    continue
             # A broken annotation must not cost the text of the page.
             try:
                 _page_links(page, links)
             except Exception:
                 pass
-            if sum(len(c) for c in text_chunks) >= MAX_EXTRACTED_TEXT:
-                break
     return text_chunks, pages_read, page_count, links
 
 
@@ -333,13 +342,15 @@ def analyse_pdf(raw: bytes, filename: str) -> dict[str, Any]:
     # page one can't use up the budget.
     text = without_invisible("\n".join(text_chunks))[:MAX_EXTRACTED_TEXT]
 
-    urls = extract_urls(text)
-    _add_new(urls, links)
+    # What can be clicked comes first: a page full of written addresses
+    # must not push the button's real target past the URL cap.
+    urls = list(links)
     if links and "contains_link_annotation" not in markers:
         # The byte search for /URI misses it in a compressed object stream.
         markers.append("contains_link_annotation")
     if len(urls) < MAX_EXTRACTED_URLS:
         _add_uri_annotations(raw, urls)
+    _add_new(urls, extract_urls(text))
 
     # Render the first pages once. QR decoding always runs. OCR only runs
     # when the PDF has almost no text layer.
