@@ -644,10 +644,16 @@ def _run_agents(
     )
 
 
-async def _check_urls(urls: list[str]) -> list[dict[str, Any]]:
+def _client_ip(request: Request) -> str:
+    """The address the rate limits count requests for (slowapi's
+    get_remote_address), used for the Safe Browsing budget per client."""
+    return (request.client.host if request.client else "") or ""
+
+
+async def _check_urls(urls: list[str], client: str = "") -> list[dict[str, Any]]:
     if not (_REPUTATION_AVAILABLE and urls):
         return []
-    return await _reputation.check_urls(urls)
+    return await _reputation.check_urls(urls, client)
 
 
 # Small endpoints
@@ -843,6 +849,7 @@ async def _score(
     headers: dict[str, str],
     raw_bytes: bytes | None,
     ctx: dict[str, Any],
+    client: str = "",
 ) -> _Scores:
     """Run the agents, sender authentication and URL reputation."""
     # Start the network calls first and collect them after model inference.
@@ -851,7 +858,7 @@ async def _score(
         if _AUTH_HEADERS_AVAILABLE
         else None
     )
-    rep_task = asyncio.create_task(_check_urls(urls))
+    rep_task = asyncio.create_task(_check_urls(urls, client))
 
     # The trained metadata model scores modern provider and mailing-list
     # headers (ARC, X-Gm-*, List-*, long Received chains) near 1.0 on real
@@ -1062,7 +1069,7 @@ async def analyse(request: Request, req: AnalyseRequest):
         raise HTTPException(400, "Could not extract any text from this email.")
     ctx = _sent(req.client_context)
 
-    s = await _score(body, urls, headers, raw_bytes, ctx)
+    s = await _score(body, urls, headers, raw_bytes, ctx, _client_ip(request))
     who = _sender(body, headers, ctx, s.auth_signal.get("auth", {}))
     if who.impersonation:
         s.p_meta = max(s.p_meta, IMPERSONATION_META)
@@ -1213,7 +1220,7 @@ async def analyse_attachment(request: Request, req: AttachmentRequest):
     started = time.monotonic()
     _ATTACHMENT_SLOTS.take()
     try:
-        result = await _analyse_attachment(req)
+        result = await _analyse_attachment(req, _client_ip(request))
     finally:
         _ATTACHMENT_SLOTS.release()
     _log_analysis(
@@ -1225,7 +1232,7 @@ async def analyse_attachment(request: Request, req: AttachmentRequest):
     return result
 
 
-async def _analyse_attachment(req: AttachmentRequest) -> dict[str, Any]:
+async def _analyse_attachment(req: AttachmentRequest, client: str = "") -> dict[str, Any]:
     try:
         # Parsing, OCR and decompression are CPU-bound, so use a worker thread.
         extracted = await run_in_threadpool(
@@ -1248,7 +1255,7 @@ async def _analyse_attachment(req: AttachmentRequest) -> dict[str, Any]:
     urls = extracted.get("extracted_urls", []) or []
     p_text, p_url = await run_in_threadpool(_score_attachment_text, text, urls)
     try:
-        rep = fusion.summarize_reputation(await _check_urls(urls))
+        rep = fusion.summarize_reputation(await _check_urls(urls, client))
     except Exception as e:
         logger.warning("reputation check failed on an attachment: %s", e)
         rep = fusion.summarize_reputation([])

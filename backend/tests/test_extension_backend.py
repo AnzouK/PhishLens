@@ -340,7 +340,7 @@ class TestAnalyse:
         # path disabled every override.
         import types
 
-        async def fake_check_urls(urls):
+        async def fake_check_urls(urls, client=""):
             return [
                 {
                     "url": u,
@@ -1366,3 +1366,33 @@ class TestBusyServer:
         import settings
 
         assert settings.MAX_CONCURRENT_EXPLAIN == 2 and settings.MAX_CONCURRENT_ATTACHMENT == 2
+
+
+def test_the_client_address_reaches_the_reputation_check(client, monkeypatch):
+    """Both scoring endpoints give the address the rate limits use to the
+    Safe Browsing budget per client."""
+    import types
+
+    seen = []
+
+    async def fake_check_urls(urls, client=""):
+        seen.append(client)
+        return []
+
+    monkeypatch.setattr(eb, "_REPUTATION_AVAILABLE", True)
+    monkeypatch.setattr(
+        eb,
+        "_reputation",
+        types.SimpleNamespace(check_urls=fake_check_urls, fully_checked=lambda v: True),
+        raising=False,
+    )
+    r = client.post("/analyse", json={"raw_text": "The report is at https://example.org/report"})
+    assert r.status_code == 200
+    page = b"<html><body><a href='https://example.org/form'>open the form</a></body></html>"
+    r = client.post(
+        "/analyse_attachment",
+        json={"content_b64": b64(page), "filename": "page.html", "mime_type": "text/html"},
+    )
+    assert r.status_code == 200
+    # TestClient's address, the one slowapi's get_remote_address returns.
+    assert seen == ["testclient", "testclient"]

@@ -73,6 +73,7 @@ def make_engine(tmp_path, gsb=None, phishtank=None, urlhaus=None):
     eng.gsb = gsb
     eng.phishtank = phishtank
     eng.urlhaus = urlhaus
+    eng.budget = rep.ClientBudget(0)
     eng._hits = 0
     eng._misses = 0
     return eng
@@ -427,3 +428,112 @@ class TestFallbackLimits:
 
     def test_defaults(self):
         assert rep.URLHAUS_MAX_PER_SCAN == 20 and rep.URLHAUS_CONCURRENCY == 8
+
+
+# Safe Browsing budget per client
+class TestClientBudget:
+    def test_grants_up_to_the_limit_then_nothing(self):
+        b = rep.ClientBudget(5)
+        assert b.take("198.51.100.1", 3, now=0) == 3
+        assert b.take("198.51.100.1", 3, now=1) == 2
+        assert b.take("198.51.100.1", 3, now=2) == 0
+        assert b.stats() == {"per_hour": 5, "clients": 1, "links_not_sent": 4}
+
+    def test_each_client_has_its_own(self):
+        b = rep.ClientBudget(2)
+        assert b.take("198.51.100.1", 2, now=0) == 2
+        assert b.take("198.51.100.2", 2, now=0) == 2
+
+    def test_a_new_hour_starts_again(self):
+        b = rep.ClientBudget(2)
+        assert b.take("198.51.100.1", 2, now=0) == 2
+        assert b.take("198.51.100.1", 1, now=3599) == 0
+        assert b.take("198.51.100.1", 2, now=3600) == 2
+
+    def test_zero_means_no_budget_and_nothing_tracked(self):
+        b = rep.ClientBudget(0)
+        assert b.take("198.51.100.1", 1000, now=0) == 1000
+        assert b.stats()["clients"] == 0
+
+    def test_unknown_client_is_not_limited(self):
+        b = rep.ClientBudget(1)
+        assert b.take("", 10, now=0) == 10
+        assert b.stats()["clients"] == 0
+
+    def test_tracked_clients_are_capped(self):
+        b = rep.ClientBudget(5, max_clients=3)
+        for i in range(10):
+            b.take(f"198.51.100.{i}", 1, now=i)
+        assert b.stats()["clients"] == 3
+        # The most recent ones are kept, with their count.
+        assert b.take("198.51.100.9", 5, now=10) == 4
+
+    def test_finished_hours_are_forgotten_first(self):
+        b = rep.ClientBudget(5, max_clients=3)
+        b.take("old-1", 1, now=0)
+        b.take("old-2", 1, now=1)
+        b.take("recent", 5, now=3000)
+        b.take("new", 1, now=3700)
+        assert set(b._clients) == {"recent", "new"}
+        assert b.take("recent", 1, now=3701) == 0
+
+    def test_over_budget_skips_safe_browsing_only(self, tmp_path, offline):
+        bad = "http://bad.tld/login"
+        gsb = FakeGsb(set())
+        eng = make_engine(
+            tmp_path, gsb=gsb, phishtank=FakePhishTank({bad}), urlhaus=FakeUrlhaus(set())
+        )
+        eng.budget = rep.ClientBudget(2)
+        first = ["https://a.tld/", "https://b.tld/"]
+        asyncio.run(eng.check_urls(first, "198.51.100.7"))
+        assert gsb.sent == first
+
+        [v, clean] = asyncio.run(eng.check_urls([bad, "https://c.tld/"], "198.51.100.7"))
+        assert gsb.sent == first and gsb.calls == 1
+        # The other feeds still ran and found it.
+        assert v["malicious"] is True and "phishtank" in v["sources"]
+        assert "gsb_clean" not in clean["tiers_run"]
+        assert {"phishtank", "urlhaus"} <= set(clean["tiers_run"])
+
+    def test_a_link_left_out_is_not_cached_as_clean(self, tmp_path, offline):
+        gsb = FakeGsb(set())
+        eng = make_engine(tmp_path, gsb=gsb, urlhaus=FakeUrlhaus(set()))
+        eng.budget = rep.ClientBudget(1)
+        asyncio.run(eng.check_urls(["https://a.tld/"], "198.51.100.7"))
+        asyncio.run(eng.check_urls(["https://later.tld/"], "198.51.100.7"))
+        assert asyncio.run(eng.cache.get("https://later.tld/")) is None
+        # Another client, with budget left, gets it checked and cached.
+        [v] = asyncio.run(eng.check_urls(["https://later.tld/"], "198.51.100.8"))
+        assert "gsb_clean" in v["tiers_run"] and v["cached"] is False
+        assert asyncio.run(eng.cache.get("https://later.tld/")) is not None
+
+    def test_what_is_left_of_the_budget_is_still_sent(self, tmp_path, offline):
+        gsb = FakeGsb(set())
+        eng = make_engine(tmp_path, gsb=gsb)
+        eng.budget = rep.ClientBudget(3)
+        urls = [f"https://h{i}.tld/" for i in range(5)]
+        out = asyncio.run(eng.check_urls(urls, "198.51.100.7"))
+        assert gsb.sent == urls[:3]
+        assert ["gsb_clean" in v["tiers_run"] for v in out] == [True] * 3 + [False] * 2
+
+    def test_cached_links_cost_nothing(self, tmp_path, offline):
+        gsb = FakeGsb(set())
+        eng = make_engine(tmp_path, gsb=gsb)
+        eng.budget = rep.ClientBudget(1)
+        for _ in range(3):
+            [v] = asyncio.run(eng.check_urls(["https://a.tld/"], "198.51.100.7"))
+        assert v["cached"] is True and gsb.calls == 1
+        assert eng.budget.stats()["links_not_sent"] == 0
+
+    def test_stats_show_the_budget(self, tmp_path, offline):
+        eng = make_engine(tmp_path, gsb=FakeGsb(set()))
+        eng.budget = rep.ClientBudget(1)
+        asyncio.run(eng.check_urls(["https://a.tld/", "https://b.tld/"], "198.51.100.7"))
+        assert eng.stats()["gsb"]["client_budget"] == {
+            "per_hour": 1,
+            "clients": 1,
+            "links_not_sent": 1,
+        }
+
+    def test_default_setting(self):
+        assert rep.GSB_CLIENT_HOURLY == 150

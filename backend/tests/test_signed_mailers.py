@@ -47,7 +47,7 @@ def client(monkeypatch):
 
 
 def safe_browsing_flags_everything(monkeypatch):
-    async def fake_check_urls(urls):
+    async def fake_check_urls(urls, client=""):
         return [
             {
                 "url": u,

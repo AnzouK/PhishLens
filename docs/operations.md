@@ -249,6 +249,7 @@ instance's memory, exactly like the download it replaces.
 | `GSB_API_KEY` | empty | Google Safe Browsing; that source is off without it |
 | `REPUTATION_ENABLE_GSB` / `_PHISHTANK` / `_URLHAUS` / `_DBL` | `1` | Each threat-intel source |
 | `GSB_MAX_PER_SCAN` | `30` | Links of one scan sent to Safe Browsing, one per host first; the daily quota is shared by every user |
+| `GSB_CLIENT_HOURLY` | `150` | Links one client (the IP address the rate limits use) may send to Safe Browsing per hour; past it that client's links go to the other sources only and are not cached as clean. `0` removes the budget. Counted in `/reputation/stats` (`gsb.client_budget`) |
 | `URLHAUS_MAX_PER_SCAN` | `20` | Links of one scan looked up in URLhaus (one HTTP request each, 8 at a time), in the same order; the Spamhaus DBL is asked once per host |
 | `PHISHTANK_API_KEY` / `PHISHTANK_REFRESH_S` | empty / 6 h | Without a key PhishTank allows few downloads a day; the last good feed is kept on disk and reused at start |
 | `REPUTATION_CACHE_DB` | `~/.cache/phishlens/reputation.db` | URL verdicts, kept 24 h; put it in the data volume |

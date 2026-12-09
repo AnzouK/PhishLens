@@ -57,6 +57,14 @@ GSB_API_KEY = os.environ.get("GSB_API_KEY", "").strip()
 GSB_DAILY_LIMIT = int(os.environ.get("GSB_DAILY_LIMIT", "10000"))
 GSB_SAFETY_BUFFER = int(os.environ.get("GSB_SAFETY_BUFFER", "500"))
 GSB_MAX_PER_SCAN = int(os.environ.get("GSB_MAX_PER_SCAN", "30"))
+# Links one client (the IP address the rate limits use) may have sent to
+# Safe Browsing per hour. The daily quota is shared by every user, and
+# the rate limits alone would let one client spend most of it. 0 = no
+# budget per client.
+GSB_CLIENT_HOURLY = int(os.environ.get("GSB_CLIENT_HOURLY", "150"))
+# Most clients followed at once. Past it the ones whose hour is over are
+# forgotten, then the oldest.
+GSB_CLIENT_MAX_TRACKED = 10_000
 # URLhaus answers one URL per HTTP request. One scan (an attachment can
 # carry 200 links) asks about its first links only, a few at a time.
 URLHAUS_MAX_PER_SCAN = int(os.environ.get("URLHAUS_MAX_PER_SCAN", "20"))
@@ -278,6 +286,63 @@ class GsbQuota:
             "limit": self.limit,
             "safety_buffer": self.buffer,
             "remaining": max(0, self.limit - self.buffer - self._counter),
+        }
+
+
+class ClientBudget:
+    """Links each client may send to Safe Browsing per hour.
+
+    A fixed window per client, in process memory like GsbQuota: the hour
+    starts with the client's first link and the count is forgotten when
+    it ends. At most max_clients are followed, so the table cannot grow
+    with the number of addresses seen.
+    """
+
+    WINDOW_S = 3600.0
+
+    def __init__(self, limit: int, max_clients: int = GSB_CLIENT_MAX_TRACKED):
+        self.limit = limit
+        self.max_clients = max(1, max_clients)
+        self._clients: dict[str, tuple[float, int]] = {}  # client -> (window start, links)
+        self._refused = 0
+
+    def take(self, client: str, wanted: int, now: float | None = None) -> int:
+        """How many of `wanted` links this client may still send; they
+        are counted as sent. Everything when there is no limit or the
+        client is not known."""
+        if self.limit <= 0 or not client or wanted <= 0:
+            return wanted
+        now = time.monotonic() if now is None else now
+        start, used = self._clients.get(client, (now, 0))
+        if now - start >= self.WINDOW_S:
+            start, used = now, 0
+        granted = max(0, min(wanted, self.limit - used))
+        self._refused += wanted - granted
+        if client not in self._clients:
+            self._make_room(now)
+        self._clients[client] = (start, used + granted)
+        return granted
+
+    def _make_room(self, now: float) -> None:
+        if len(self._clients) < self.max_clients:
+            return
+        self._clients = {
+            c: (start, used)
+            for c, (start, used) in self._clients.items()
+            if now - start < self.WINDOW_S
+        }
+        # Still full: every client is inside its hour. The oldest windows
+        # go first, they were the closest to their end.
+        excess = len(self._clients) - self.max_clients + 1
+        if excess > 0:
+            for c in sorted(self._clients, key=lambda c: self._clients[c][0])[:excess]:
+                del self._clients[c]
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "per_hour": self.limit,
+            "clients": len(self._clients),
+            "links_not_sent": self._refused,
         }
 
 
@@ -729,6 +794,7 @@ class ReputationEngine:
             PhishTank(PHISHTANK_API_KEY, PHISHTANK_FEED_PATH) if ENABLE_PHISHTANK else None
         )
         self.urlhaus = URLhaus() if ENABLE_URLHAUS else None
+        self.budget = ClientBudget(GSB_CLIENT_HOURLY)
         self._hits = 0
         self._misses = 0
 
@@ -833,8 +899,12 @@ class ReputationEngine:
                 )
                 v.score = min(1.0, 0.4 * n_fallback + 0.2)
 
-    async def check_urls(self, urls: Iterable[str]) -> list[dict[str, Any]]:
-        """Return one verdict dict per input URL."""
+    async def check_urls(self, urls: Iterable[str], client: str = "") -> list[dict[str, Any]]:
+        """Return one verdict dict per input URL.
+
+        `client` is the address the request came from, for the Safe
+        Browsing budget per client (ClientBudget). Empty: no budget.
+        """
         if not _HTTPX_AVAILABLE:
             return [
                 {
@@ -869,7 +939,12 @@ class ReputationEngine:
         gsb_checked: set[str] = set()
         if self.gsb:
             batch = _gsb_batch(uncached, GSB_MAX_PER_SCAN)
-            answer = await self.gsb.check_batch(batch)
+            # A client over its hourly budget sends what is left of it,
+            # then nothing. The links left out go to the other feeds and,
+            # like any link Safe Browsing did not see, are not cached as
+            # clean (below).
+            batch = batch[: self.budget.take(client, len(batch))]
+            answer = await self.gsb.check_batch(batch) if batch else None
             if answer is not None:
                 gsb_hits, gsb_checked = answer, set(batch)
 
@@ -914,7 +989,11 @@ class ReputationEngine:
                 "hit_rate": (self._hits / total) if total else 0.0,
                 **self.cache.stats(),
             },
-            "gsb": self.quota.stats() if self.gsb else {"enabled": False},
+            "gsb": (
+                {**self.quota.stats(), "client_budget": self.budget.stats()}
+                if self.gsb
+                else {"enabled": False}
+            ),
             "phishtank": self.phishtank.stats() if self.phishtank else {"enabled": False},
             "urlhaus": {"enabled": bool(self.urlhaus)},
         }
@@ -942,8 +1021,8 @@ async def shutdown():
         _ENGINE = None
 
 
-async def check_urls(urls: Iterable[str]) -> list[dict[str, Any]]:
-    return await get_engine().check_urls(urls)
+async def check_urls(urls: Iterable[str], client: str = "") -> list[dict[str, Any]]:
+    return await get_engine().check_urls(urls, client)
 
 
 def fully_checked(verdicts: list[dict[str, Any]]) -> bool:
