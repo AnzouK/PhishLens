@@ -18,7 +18,13 @@ from typing import Any
 
 import settings
 from auth_headers import SHARED_SUFFIXES, org_domain, sender_domain, sender_domains
-from known_domains import BRAND_HOME_CCTLDS, BRANDS, WELL_KNOWN
+from known_domains import (
+    BRAND_HOME_CCTLDS,
+    BRANDS,
+    EXTRA_BRAND_DOMAINS,
+    EXTRA_BRANDS,
+    WELL_KNOWN,
+)
 from trusted_domains import TRUSTED_DOMAINS
 from unicode_text import without_invisible
 
@@ -155,14 +161,40 @@ def _brand_owns(brand_domains: frozenset[str], domain: str, brand: str | None = 
 # left out ("ups" and "caf" are parts of too many words), and so are the
 # short labels that are ordinary words ("live", "office", "meta") and the
 # names in several words glued together ("firstbank" is also other banks).
-_DOMAIN_NAMES: dict[str, frozenset[str]] = {
-    brand: frozenset(
-        n
-        for n in {brand, *(d for d in domains if "." not in d and len(d) >= 8)}
-        if len(n) >= 4 and n.replace("-", "").isalnum()
-    )
-    for brand, domains in BRANDS.items()
+def _names_in_domains(brands: dict[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+    return {
+        brand: frozenset(
+            n
+            for n in {brand, *(d for d in domains if "." not in d and len(d) >= 8)}
+            if len(n) >= 4 and n.replace("-", "").isalnum()
+        )
+        for brand, domains in brands.items()
+    }
+
+
+_DOMAIN_NAMES: dict[str, frozenset[str]] = _names_in_domains(BRANDS)
+# BRANDS with the tables of the EXTRA_BRANDS setting: the labels of
+# EXTRA_BRAND_DOMAINS added to their brand, then the new names. Built
+# once; _brands() picks the table for each check, so the setting can be
+# switched in a test and the table of the release is never touched.
+_MORE_BRANDS: dict[str, frozenset[str]] = {
+    **{
+        brand: domains | EXTRA_BRAND_DOMAINS.get(brand, frozenset())
+        for brand, domains in BRANDS.items()
+    },
+    **EXTRA_BRANDS,
 }
+_MORE_DOMAIN_NAMES = _names_in_domains(_MORE_BRANDS)
+
+
+def _brands() -> dict[str, frozenset[str]]:
+    return _MORE_BRANDS if settings.EXTRA_BRANDS else BRANDS
+
+
+def _domain_names() -> dict[str, frozenset[str]]:
+    return _MORE_DOMAIN_NAMES if settings.EXTRA_BRANDS else _DOMAIN_NAMES
+
+
 # Words impostors put next to the brand in one label ("paypalsecure",
 # "loginmicrosoft"). Only these are accepted as the rest of the label, so
 # "applebees" or "pineapple" are not read as Apple.
@@ -301,13 +333,13 @@ def brand_in_domain(domain: str) -> str | None:
         return None
     if org in WELL_KNOWN or is_trusted_domain(org) or org in settings.IMPERSONATION_DOMAIN_ALLOW:
         return None
-    if any(_brand_owns(domains, org, brand) for brand, domains in BRANDS.items()):
+    if any(_brand_owns(domains, org, brand) for brand, domains in _brands().items()):
         return None
     label = org.partition(".")[0]
     # The exact name first, so "paypal-secure" is PayPal before it is a
     # misspelling of anything else.
     for claims in (_label_shows, _label_resembles):
-        for brand, names in _DOMAIN_NAMES.items():
+        for brand, names in _domain_names().items():
             if any(claims(label, name) for name in names):
                 return brand
     return None
@@ -450,7 +482,7 @@ def _brand_in_name(name: str, addresses: set[str], first_words: set[str]) -> str
         return None
     words = _plain_words(name)
     upper = _plain_words(name, lower=False)
-    for brand, domains in BRANDS.items():
+    for brand, domains in _brands().items():
         if len(brand) <= 3:
             # In capitals anywhere, or as the first word of the name in
             # any case ("Dhl Express").
