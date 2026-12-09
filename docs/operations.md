@@ -218,10 +218,12 @@ a regular file; each copied file has the size it had when it was listed
 and did not change while it was read. Sizes are compared, not
 checksums: a file damaged without a change of size is copied. If the
 model or an agent then fails to load, the server removes that local
-copy, logs a warning and downloads it from Hugging Face, once. With
-several processes that share one model folder, this removal can take the
-folder away from a process that is opening it: start them one at a time,
-or give each process its own folder.
+copy, logs a warning and downloads it from Hugging Face, once. The copy
+is renamed before it is deleted, so another process that starts at that
+moment finds the whole folder or none, never half of it. With several
+processes that share one model folder, the removal can still take the
+folder away from a process that is in the middle of loading it: start
+them one at a time, or give each process its own folder.
 
 These checks are for the cache folders only. A model folder you place in
 `MODEL_DIR` yourself may hold symbolic links to real files, as a
