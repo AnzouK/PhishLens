@@ -614,9 +614,9 @@ class WordTokenizer:
 
 @pytest.fixture
 def window(monkeypatch):
-    """A loaded model with a window of 12 tokens: head 6, tail 3."""
+    """A loaded model with a window of 15 tokens: head 6, tail 3."""
     tok = WordTokenizer()
-    meta = {"normalize": False, "max_length": 12, "temperature": 1.0, "override_threshold": 0.85}
+    meta = {"normalize": False, "max_length": 15, "temperature": 1.0, "override_threshold": 0.85}
     monkeypatch.setattr(
         tm, "STATE", {"tokenizer": tok, "model": None, "device": "cpu", "meta": meta}
     )
@@ -647,14 +647,15 @@ def test_head_tail_on_adds_one_reading_made_of_the_start_and_the_end(window, on)
     tok, scored = window
     assert tm.text_agent(LONG) == pytest.approx(0.9)
     assert len(scored) == 1, "still one model call"
-    # 12 tokens less 2 marks leaves 10: 6 for the head, 3 for the tail and
-    # one for the line break between them.
+    # 15 tokens less 2 marks leaves 13: 6 for the head, 3 for the tail and
+    # a margin of 4 for the line break and the words split at the cuts.
+    assert tm.HEAD_TAIL_MARGIN == 4
     assert scored[0] == [LONG, "w0 w1 w2 w3 w4 w5\nconfirm your password"]
 
 
 def test_head_tail_on_the_head_shrinks_so_the_tail_is_never_cut(window, on, monkeypatch):
     on("TEXT_HEAD_TAIL")
-    monkeypatch.setattr(settings, "TEXT_HEAD_TOKENS", 9)  # 9 + 1 + 3 would not fit in 10
+    monkeypatch.setattr(settings, "TEXT_HEAD_TOKENS", 9)  # 9 + 4 + 3 would not fit in 13
     _tok, scored = window
     tm.text_agent(LONG)
     assert scored[0][1] == "w0 w1 w2 w3 w4 w5\nconfirm your password"
@@ -665,7 +666,7 @@ def test_head_tail_on_a_text_that_fits_is_read_once(window, on):
     tok, scored = window
     short = "hi there"
     tm.text_agent(short)
-    fits = " ".join(f"w{i}" for i in range(10))  # exactly the window
+    fits = " ".join(f"w{i}" for i in range(13))  # exactly the window
     tm.text_agent(fits)
     assert scored == [[short], [fits]]
     # The short one is not even tokenized: fewer characters than tokens allowed.

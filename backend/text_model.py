@@ -222,6 +222,11 @@ def read_meta(model_dir: Path) -> dict[str, Any]:
         if path.is_file():
             meta.update(json.loads(path.read_text()))
     meta["temperature"] = float(meta["temperature"]) or 1.0
+    if settings.TEXT_MAX_LENGTH:
+        # A candidate setting (off by default): read more of each text
+        # than the model's own metadata says. /health shows the number in
+        # use, since it reports this dict.
+        meta["max_length"] = settings.TEXT_MAX_LENGTH
     return meta
 
 
@@ -426,6 +431,10 @@ def text_agent(body: str) -> float:
     return float(_score_readings(readings)[:, 1].max())
 
 
+# Tokens left free between the head and the tail of a head-and-tail reading.
+HEAD_TAIL_MARGIN = 4
+
+
 def _head_and_tail(text: str) -> str | None:
     """Return the start and the end of a text the model would cut, or None
     when the whole text fits in its window.
@@ -444,8 +453,11 @@ def _head_and_tail(text: str) -> str | None:
     window = int(meta["max_length"]) - 2
     tail = settings.TEXT_TAIL_TOKENS
     # The head gives up a few tokens so that head, line break and tail fit
-    # the window and the very end of the email is not cut again.
-    head = min(settings.TEXT_HEAD_TOKENS, window - tail - 1)
+    # the window and the very end of the email is not cut again. The
+    # margin is counted in tokens of the whole text: cut and joined, the
+    # two pieces can tokenize into a few more (a word split at the cut,
+    # the line break), and one token too many would cut the last word.
+    head = min(settings.TEXT_HEAD_TOKENS, window - tail - HEAD_TAIL_MARGIN)
     # A text this short cannot hold more tokens than the window.
     if head < 1 or len(text) <= window:
         return None
