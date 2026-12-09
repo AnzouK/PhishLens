@@ -336,3 +336,68 @@ class TestGsbUnavailable:
         # the URLs Safe Browsing did not see are not stored as clean
         assert asyncio.run(eng.cache.get("https://a.example/4")) is None
         assert "gsb_clean" not in out[4]["tiers_run"]
+
+
+class TestFallbackLimits:
+    def test_one_dbl_lookup_per_host(self, tmp_path, offline):
+        asked = []
+
+        async def dbl(host):
+            asked.append(host)
+            if host == "bad.example":
+                return {"source": "spamhaus_dbl", "threat_types": ["SOCIAL_ENGINEERING"]}
+            return None
+
+        offline.setattr(rep, "_spamhaus_dbl", dbl)
+        eng = make_engine(tmp_path, phishtank=FakePhishTank(set()))
+        urls = [f"https://bad.example/{i}" for i in range(6)] + [
+            "https://ok.example/a",
+            "https://ok.example/b",
+        ]
+        out = asyncio.run(eng.check_urls(urls))
+        assert asked == ["bad.example", "ok.example"]
+        # every URL of the listed host still gets the listing
+        assert [v["malicious"] for v in out] == [True] * 6 + [False] * 2
+        assert all("spamhaus_dbl" in v["tiers_run"] for v in out)
+
+    def test_urlhaus_is_asked_about_the_first_urls_only(self, tmp_path, offline):
+        offline.setattr(rep, "URLHAUS_MAX_PER_SCAN", 3)
+        urls = [f"https://h{i}.example/" for i in range(5)]
+
+        class Recording(FakeUrlhaus):
+            asked: list[str] = []
+
+            async def check(self, url):
+                self.asked.append(url)
+                return await super().check(url)
+
+        urlhaus = Recording({urls[1], urls[4]})
+        eng = make_engine(tmp_path, phishtank=FakePhishTank(set()), urlhaus=urlhaus)
+        out = asyncio.run(eng.check_urls(urls))
+        assert sorted(urlhaus.asked) == urls[:3]  # the caller's order decides
+        assert [v["malicious"] for v in out] == [False, True, False, False, False]
+        assert ["urlhaus" in v["tiers_run"] for v in out] == [True] * 3 + [False] * 2
+        # a URL URLhaus was not asked about is not stored as clean
+        assert asyncio.run(eng.cache.get(urls[0])) is not None
+        assert asyncio.run(eng.cache.get(urls[3])) is None
+
+    def test_urlhaus_requests_are_bounded(self, tmp_path, offline):
+        offline.setattr(rep, "URLHAUS_CONCURRENCY", 2)
+        running = peak = 0
+
+        class Slow(FakeUrlhaus):
+            async def check(self, url):
+                nonlocal running, peak
+                running += 1
+                peak = max(peak, running)
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                running -= 1
+                return None
+
+        eng = make_engine(tmp_path, urlhaus=Slow(set()))
+        out = asyncio.run(eng.check_urls([f"https://h{i}.example/" for i in range(10)]))
+        assert peak == 2 and len(out) == 10
+
+    def test_defaults(self):
+        assert rep.URLHAUS_MAX_PER_SCAN == 20 and rep.URLHAUS_CONCURRENCY == 8

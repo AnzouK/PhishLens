@@ -57,6 +57,10 @@ GSB_API_KEY = os.environ.get("GSB_API_KEY", "").strip()
 GSB_DAILY_LIMIT = int(os.environ.get("GSB_DAILY_LIMIT", "10000"))
 GSB_SAFETY_BUFFER = int(os.environ.get("GSB_SAFETY_BUFFER", "500"))
 GSB_MAX_PER_SCAN = int(os.environ.get("GSB_MAX_PER_SCAN", "30"))
+# URLhaus answers one URL per HTTP request. One scan (an attachment can
+# carry 200 links) asks about its first links only, a few at a time.
+URLHAUS_MAX_PER_SCAN = int(os.environ.get("URLHAUS_MAX_PER_SCAN", "20"))
+URLHAUS_CONCURRENCY = 8
 # Default to a per-user cache folder rather than the shared /tmp.
 CACHE_DB_PATH = os.environ.get(
     "REPUTATION_CACHE_DB",
@@ -770,22 +774,34 @@ class ReputationEngine:
             )
         return uncached
 
-    async def _fallback(self, v: UrlVerdict) -> None:
-        """Check one URL against PhishTank, URLhaus and the Spamhaus DBL."""
+    async def _fallback(
+        self,
+        v: UrlVerdict,
+        urlhaus_slots: asyncio.Semaphore | None,
+        dbl: dict[str, asyncio.Future],
+    ) -> None:
+        """Check one URL against PhishTank, URLhaus and the Spamhaus DBL.
+
+        `urlhaus_slots` is None for a URL past URLHAUS_MAX_PER_SCAN, which
+        URLhaus is not asked about. `dbl` holds one lookup per host,
+        shared by every URL of the scan on that host.
+        """
         u = v.url
         pt_result = self.phishtank.check(u) if self.phishtank else None
-        uh_result_task = self.urlhaus.check(u) if self.urlhaus else None
-        host = link_host(u)
-        sh_task = _spamhaus_dbl(host) if host else None
-
-        uh_result = await uh_result_task if uh_result_task else None
-        sh_result = await sh_task if sh_task else None
+        uh_result = None
+        if self.urlhaus and urlhaus_slots:
+            async with urlhaus_slots:
+                uh_result = await self.urlhaus.check(u)
+        sh_lookup = dbl.get(link_host(u))
+        sh_result = await sh_lookup if sh_lookup else None
 
         for tier_name, r in (
             ("phishtank", pt_result),
             ("urlhaus", uh_result),
             ("spamhaus_dbl", sh_result),
         ):
+            if tier_name == "urlhaus" and self.urlhaus and not urlhaus_slots:
+                continue  # not asked: the tier did not run for this URL
             v.tiers_run.append(tier_name)
             if r:
                 v.malicious = True
@@ -846,17 +862,31 @@ class ReputationEngine:
         # The other feeds check what Safe Browsing didn't flag, or every
         # URL when it is disabled or out of quota.
         need_fallback = _apply_gsb(verdicts, uncached, gsb_hits, gsb_checked)
+        urlhaus_asked: set[str] = set()
         if need_fallback:
+            # The first URLs in the caller's order (ranked by rank_links),
+            # like the Safe Browsing batch.
+            urlhaus_asked = set(need_fallback[:URLHAUS_MAX_PER_SCAN]) if self.urlhaus else set()
+            slots = asyncio.Semaphore(URLHAUS_CONCURRENCY)
+            # One DBL lookup per host: fifty links to one site are one question.
+            hosts = dict.fromkeys(h for h in map(link_host, need_fallback) if h)
+            dbl = {h: asyncio.ensure_future(_spamhaus_dbl(h)) for h in hosts}
             await asyncio.gather(
-                *(self._fallback(verdicts[u]) for u in need_fallback), return_exceptions=True
+                *(
+                    self._fallback(verdicts[u], slots if u in urlhaus_asked else None, dbl)
+                    for u in need_fallback
+                ),
+                return_exceptions=True,
             )
 
         # Only cache a clean verdict if Safe Browsing (when configured)
         # checked the URL. Otherwise an attacker could burn the quota with
         # junk links, then send a phishing link and have it cached as
-        # clean for a day.
+        # clean for a day. The same goes for a URL past the URLhaus limit.
         for u in uncached:
-            if verdicts[u].malicious or not self.gsb or u in gsb_checked:
+            gsb_done = not self.gsb or u in gsb_checked
+            urlhaus_done = not self.urlhaus or u in urlhaus_asked
+            if verdicts[u].malicious or (gsb_done and urlhaus_done):
                 await self.cache.put(u, verdicts[u].to_dict())
 
         return [verdicts[u].to_dict() for u in norm]
