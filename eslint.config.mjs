@@ -38,7 +38,7 @@ const hygieneRules = {
 export default [
   // Copies of extension/lib/ written by scripts/build_site.py (linted as
   // the extension's own files).
-  { ignores: ["site/redact.js", "site/shared.js"] },
+  { ignores: ["site/redact.js", "site/shared.js", "site/constants.js"] },
   {
     files: ["extension/**/*.js"],
     languageOptions: {

@@ -64,9 +64,12 @@
   const textErr = $("demo-text-error"), fileErr = $("demo-file-error");
   const submit = $("demo-submit"), out = $("demo-result"), drop = $("drop-zone");
   const submitLabel = submit.textContent;
-  const MAX_FILE = 10 * 1024 * 1024;
-  const ATTACHMENT_EXTS = new Set(["pdf", "html", "htm", "png", "jpg", "jpeg", "gif", "webp", "docx", "docm", "doc",
-                                   "xlsx", "xlsm", "xls", "pptx", "pptm", "ppt", "zip", "rar", "7z", "ics", "txt"]);
+  // The extension's own list of supported files (extension/lib/constants.js,
+  // copied by scripts/build_site.py), so the site and the extension accept
+  // the same ones.
+  const { ATTACHMENT_EXTS, MAX_FILE_MB, fileExt } = window.PhishLensConstants;
+  const MAX_FILE = MAX_FILE_MB * 1024 * 1024;
+  file.accept = ["eml", ...ATTACHMENT_EXTS].map((e) => "." + e).join(",");
   const SAMPLES = {
     phish: "Dear customer,\n\nWe were unable to process your last payment and your account has been suspended. To avoid permanent closure, verify your billing details within 24 hours:\n\nhttp://secure-billing-verify.tk/login?id=48213\n\nFailure to act immediately will result in the loss of all your files.\n\nBilling Department",
     safe: "Hi team,\n\nThe sprint review moved to Thursday at 3pm, same room. I added the agenda to the shared document; please add your items before Wednesday evening.\n\nThanks,\nAmina",
@@ -135,8 +138,8 @@
     }
     if (!chosen) return fail(drop, fileErr, t("js_err_choose"));
     if (chosen.size > MAX_FILE) return fail(drop, fileErr, t("js_err_size", { size: (chosen.size / 1048576).toLocaleString(SITE.lang, { maximumFractionDigits: 1 }) }));
-    const ext = (chosen.name.split(".").pop() || "").toLowerCase();
-    if (ext !== "eml" && !ATTACHMENT_EXTS.has(ext)) return fail(drop, fileErr, t("js_err_type"));
+    const ext = fileExt(chosen.name);
+    if (ext !== "eml" && !ATTACHMENT_EXTS.includes(ext)) return fail(drop, fileErr, t("js_err_type"));
     return { file: chosen, ext };
   }
 

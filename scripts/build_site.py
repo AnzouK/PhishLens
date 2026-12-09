@@ -14,9 +14,9 @@ Output (in site/, deployed as is)
     index.html, privacy.html, terms.html, 404.html   English, at the root
     <lang>/index.html, privacy.html, terms.html      the other languages
     i18n/<lang>.js                                   texts used by app.js
-    shared.js, redact.js                             copies of extension/lib/ (redact.js
-                                                     reads the invisible-character rule
-                                                     from shared.js)
+    shared.js, constants.js, redact.js               copies of extension/lib/ (the other
+                                                     two read shared.js; constants.js
+                                                     lists the files the form accepts)
     sitemap.xml                                      every page, with hreflang
 
 A {{key}} ending in _html is inserted as is; any other is HTML-escaped.
@@ -184,8 +184,8 @@ def head(
     if ld:
         out.append(jsonld(lang, s))
     if scripts:
-        out.append(f'<script src="{asset(base, "shared.js")}" defer></script>')
-        out.append(f'<script src="{asset(base, "redact.js")}" defer></script>')
+        for name in _FROM_EXTENSION:
+            out.append(f'<script src="{asset(base, name)}" defer></script>')
         out.append(f'<script src="{asset(base, "app.js")}" defer></script>')
     out += ["</head>", "<body>"]
     return "\n".join(out) + "\n"
@@ -200,7 +200,7 @@ def strings_digest() -> str:
 
 
 # Files the site takes from the extension, in the order they load.
-_FROM_EXTENSION = ("shared.js", "redact.js")
+_FROM_EXTENSION = ("shared.js", "constants.js", "redact.js")
 
 
 def asset(base: str, name: str) -> str:
@@ -383,7 +383,8 @@ if __name__ == "__main__":
         build_lang(lang, strings)
     build_404(strings)
     build_sitemap()
-    # The site redacts reports with the extension's own rules.
+    # The site redacts reports and picks the supported files with the
+    # extension's own rules.
     for name in _FROM_EXTENSION:
         shutil.copyfile(OUT.parent / "extension" / "lib" / name, OUT / name)
     print(f"site built: {len(LANGS)} languages, {len(PAGES)} pages each")
