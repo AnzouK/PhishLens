@@ -17,7 +17,24 @@ class Node {
         list.splice(list.indexOf(this), 1);
         this.parentNode = null;
     }
+    // Only "other comes after this one in the page" is answered, which
+    // is all the scripts ask.
+    compareDocumentPosition(other) {
+        const trail = (n) => {
+            const out = [];
+            for (; n.parentNode; n = n.parentNode) out.unshift(n.parentNode.childNodes.indexOf(n));
+            return out;
+        };
+        const a = trail(this), b = trail(other);
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+            if (a[i] === b[i]) continue;
+            // A node comes before what it contains.
+            return (a[i] ?? -1) < (b[i] ?? -1) ? Node.DOCUMENT_POSITION_FOLLOWING : 0;
+        }
+        return 0;
+    }
 }
+Node.DOCUMENT_POSITION_FOLLOWING = 4;
 
 class Text extends Node {
     constructor(text) {
@@ -118,14 +135,25 @@ class Element extends Node {
     }
     get textContent() { return this.childNodes.map((c) => c.textContent).join(""); }
     set textContent(v) { this.replaceChildren(String(v)); }
-    // Supports "tag", ".class", "tag.class", "tag[attr]", "*", lists and
-    // descendant combinators, which is enough for the tests.
+    // Supports "tag", ".class", "tag.class", "tag[attr]", '[attr="v"]'
+    // (also ^=, $= and *=, with a value free of spaces and commas), "*",
+    // lists and descendant combinators, which is enough for the tests.
     matchesCompound(one) {
         if (one === "*") return true;
-        // "a[href]" checks presence (an attribute or a property set).
-        const attrs = [...one.matchAll(/\[([\w-]+)\]/g)].map((m) => m[1]);
-        if (attrs.some((a) => !(a in this.attributes) && this[a] == null)) return false;
-        one = one.replace(/\[[\w-]+\]/g, "");
+        const ATTR = /\[([\w-]+)(?:([\^$*]?)="([^"]*)")?\]/g;
+        for (const [, name, op, value] of one.matchAll(ATTR)) {
+            // "a[href]" checks presence (an attribute or a property set).
+            if (value === undefined) {
+                if (!(name in this.attributes) && this[name] == null) return false;
+                continue;
+            }
+            const have = this.attributes[name];
+            if (have === undefined) return false;
+            const ok = op === "^" ? have.startsWith(value) : op === "$" ? have.endsWith(value)
+                : op === "*" ? have.includes(value) : have === value;
+            if (!ok) return false;
+        }
+        one = one.replace(ATTR, "");
         const [tag, ...classes] = one.split(".");
         return (!tag || this.tagName === tag.toUpperCase()) && classes.every((c) => this.classList.contains(c));
     }
