@@ -335,6 +335,8 @@
     "ago_d": "kwana {n} da suka wuce",
     "confirm_clear": "A share dukkan tarihin da aka ajiye a wannan na'ura? Ba za a iya mayar da shi ba.",
     "confirm_remove": "A cire wannan shigarwa daga tarihi?",
+    "remove_entry": "Cire",
+    "remove_entry_title": "Cire wannan shigarwa daga tarihi",
     "testing": "Ana gwadawa…",
     "url_scheme": "Dole ne URL ya fara da http:// ko https://",
     "custom_url_http_confirm": "Wannan adireshin yana amfani da http://, ba https:// ba: imel ɗinka za su ratsa intanet ba tare da ɓoyewa ba. A yi amfani da shi duk da haka?",

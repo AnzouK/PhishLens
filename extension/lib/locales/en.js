@@ -334,6 +334,8 @@
     "ago_d": "{n} d ago",
     "confirm_clear": "Delete all locally-stored scan history? This cannot be undone.",
     "confirm_remove": "Remove this entry from history?",
+    "remove_entry": "Remove",
+    "remove_entry_title": "Remove this entry from the history",
     "testing": "Testing…",
     "url_scheme": "The URL must start with http:// or https://",
     "custom_url_http_confirm": "This address uses http://, not https://: your emails would cross the internet unencrypted. Use it anyway?",

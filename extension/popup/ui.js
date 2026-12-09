@@ -51,3 +51,14 @@ export function storageGet(keys) {
         STORAGE.get(keys, (s) => resolve(s || {}));
     });
 }
+
+// Keyboard use of a tab list: the arrow keys move to the next or previous
+// tab and wrap around, Home and End go to the first and last. Returns the
+// index to move to, or -1 for any other key.
+export function tabIndexForKey(key, current, count) {
+    if (key === "ArrowRight" || key === "ArrowDown") return (current + 1) % count;
+    if (key === "ArrowLeft" || key === "ArrowUp") return (current - 1 + count) % count;
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return -1;
+}

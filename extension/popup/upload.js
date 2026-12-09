@@ -1,6 +1,6 @@
 // The Upload view. A file (.eml or an attachment) or pasted text is sent
 // to the server when the user clicks Analyze.
-import { $, t, showView, showStatus, hideStatus } from "./ui.js";
+import { $, t, showView, showStatus, hideStatus, tabIndexForKey } from "./ui.js";
 import { renderResult, explain, cancelExplanation } from "./result.js";
 import { renderResultFeedback } from "./report.js";
 
@@ -113,6 +113,8 @@ function switchTab(tab) {
     document.querySelectorAll(".tab").forEach((b) => {
         b.classList.toggle("tab--active", b.dataset.tab === tab);
         b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+        // Only the selected tab is a Tab stop; the arrow keys reach the other.
+        b.tabIndex = b.dataset.tab === tab ? 0 : -1;
     });
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("tab-panel--active", p.dataset.panel === tab));
     updateAnalyzeEnabled();
@@ -121,7 +123,17 @@ function switchTab(tab) {
 
 export function initUpload() {
     fileInput.accept = [".eml", ...ATTACHMENT_EXTS.map((e) => "." + e)].join(",");
-    document.querySelectorAll(".tab").forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+    const tabs = [...document.querySelectorAll(".tab")];
+    tabs.forEach((btn, i) => {
+        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+        btn.addEventListener("keydown", (e) => {
+            const to = tabIndexForKey(e.key, i, tabs.length);
+            if (to < 0) return;
+            e.preventDefault();
+            switchTab(tabs[to].dataset.tab);
+            tabs[to].focus();
+        });
+    });
 
     fileInput.addEventListener("change", () => {
         if (fileInput.files?.[0]) setFile(fileInput.files[0]);

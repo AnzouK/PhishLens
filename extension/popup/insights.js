@@ -76,8 +76,28 @@ function reviewButtons(e) {
             },
         }, t("review_report"));
     }
-    return h("div.history-item__review", { role: "group", "aria-label": t("review_group") },
-        button("correct", "review_right"), button("wrong", "review_wrong", ".review-btn--wrong"), after);
+    return h("div.history-item__review", null,
+        h("span.history-item__review-group", { role: "group", "aria-label": t("review_group") },
+            button("correct", "review_right"), button("wrong", "review_wrong", ".review-btn--wrong"), after),
+        removeButton(e));
+}
+
+async function removeEntry(id) {
+    if (!confirm(t("confirm_remove"))) return;
+    await window.PhishLensApi.history.remove(id);
+    await renderInsights();
+}
+
+// Shift-click on a row does the same, but nobody can guess it and a
+// keyboard cannot do it.
+function removeButton(e) {
+    return h("button.review-btn.review-btn--remove", {
+        type: "button", title: t("remove_entry_title"), "aria-label": t("remove_entry_title"),
+        onclick: (ev) => {
+            ev.stopPropagation();
+            return removeEntry(e.id);
+        },
+    }, t("remove_entry"));
 }
 
 function historyRow(e) {
@@ -147,13 +167,10 @@ export function initInsights() {
         await window.PhishLensApi.history.clear();
         await renderInsights();
     });
-    // Shift-click on a row removes that scan.
+    // Shift-click on a row removes that scan, like its Remove button.
     $("history-list").addEventListener("click", async (ev) => {
         const id = ev.shiftKey && ev.target.closest(".history-item")?.dataset.id;
-        if (id && confirm(t("confirm_remove"))) {
-            await window.PhishLensApi.history.remove(id);
-            await renderInsights();
-        }
+        if (id) await removeEntry(id);
     });
     I18N.onChange(() => {
         if (currentView() === "insights") renderInsights();

@@ -334,6 +334,8 @@
     "ago_d": "{n} g fa",
     "confirm_clear": "Eliminare tutta la cronologia salvata su questo dispositivo? L'operazione è definitiva.",
     "confirm_remove": "Rimuovere questa voce dalla cronologia?",
+    "remove_entry": "Rimuovi",
+    "remove_entry_title": "Rimuovi questa voce dalla cronologia",
     "testing": "Verifica in corso…",
     "url_scheme": "L'URL deve iniziare con http:// o https://",
     "custom_url_http_confirm": "Questo indirizzo usa http:// e non https://: le tue email attraverserebbero Internet senza cifratura. Usarlo comunque?",

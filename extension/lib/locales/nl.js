@@ -334,6 +334,8 @@
     "ago_d": "{n} d geleden",
     "confirm_clear": "Alle op dit apparaat opgeslagen geschiedenis verwijderen? Dit kan niet ongedaan worden gemaakt.",
     "confirm_remove": "Dit item uit de geschiedenis verwijderen?",
+    "remove_entry": "Verwijderen",
+    "remove_entry_title": "Dit item uit de geschiedenis verwijderen",
     "testing": "Bezig met testen…",
     "url_scheme": "De URL moet beginnen met http:// of https://",
     "custom_url_http_confirm": "Dit adres gebruikt http:// in plaats van https://: uw e-mails zouden onversleuteld over het internet gaan. Toch gebruiken?",

@@ -334,6 +334,8 @@
     "ago_d": "vor {n} T.",
     "confirm_clear": "Den gesamten auf diesem Gerät gespeicherten Verlauf löschen? Dies kann nicht rückgängig gemacht werden.",
     "confirm_remove": "Diesen Eintrag aus dem Verlauf entfernen?",
+    "remove_entry": "Entfernen",
+    "remove_entry_title": "Diesen Eintrag aus dem Verlauf entfernen",
     "testing": "Wird getestet…",
     "url_scheme": "Die URL muss mit http:// oder https:// beginnen",
     "custom_url_http_confirm": "Diese Adresse nutzt http:// statt https://: Ihre E-Mails würden unverschlüsselt durchs Internet gehen. Trotzdem verwenden?",

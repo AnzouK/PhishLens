@@ -334,6 +334,8 @@
     "ago_d": "hace {n} d",
     "confirm_clear": "¿Borrar todo el historial guardado en este dispositivo? Esta acción es definitiva.",
     "confirm_remove": "¿Quitar esta entrada del historial?",
+    "remove_entry": "Quitar",
+    "remove_entry_title": "Quitar esta entrada del historial",
     "testing": "Probando…",
     "url_scheme": "La URL debe empezar por http:// o https://",
     "custom_url_http_confirm": "Esta dirección usa http:// y no https://: sus correos cruzarían Internet sin cifrar. ¿Usarla de todos modos?",

@@ -202,7 +202,10 @@ PL.showBanner = function showBanner(emailView, data, anchor = null) {
     // A safe verdict next to a red meter or an orange or red chip is
     // shown in the caution style (PhishLensShared.displayVerdict).
     const kind = notice ? "notice" : isError ? "error" : PhishLensShared.displayVerdict(data);
-    const banner = h("div", { class: `pll-banner pll-banner--${kind}` });
+    // A screen reader announces the banner when it appears: at once for a
+    // phishing verdict or an error, at the next pause for the others.
+    const role = kind === "danger" || kind === "error" ? "alert" : "status";
+    const banner = h("div", { class: `pll-banner pll-banner--${kind}`, role });
     banner.append(...(isError ? errorContent(data, notice) : verdictContent(data, kind)), closeButton(banner));
 
     const { SEL } = PhishLensGmail;

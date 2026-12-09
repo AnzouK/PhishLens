@@ -100,6 +100,27 @@ test("email text in a banner stays text", () => {
     assert.ok(view.querySelector(".pll-banner").textContent.includes(evil));
 });
 
+test("a phishing or error banner is an alert, the others a status", () => {
+    const { PL, ctx } = load(manifest.content_scripts[0]);
+    const view = mailView(ctx.document);
+    const SAFE = {
+        verdict: "safe",
+        agents: { text: { phishing_probability: 0.1 }, url: { phishing_probability: 0.1 }, metadata: { phishing_probability: 0.1 } },
+        sender_auth: {}, url_reputation: { checked: 1 },
+    };
+    const role = () => view.querySelector(".pll-banner").getAttribute("role");
+    PL.showBanner(view, PHISHING);
+    assert.equal(role(), "alert");
+    PL.showError(view, new Error("server down"));
+    assert.equal(role(), "alert");
+    PL.showBanner(view, SAFE);
+    assert.equal(role(), "status");
+    PL.showBanner(view, { ...SAFE, forwarded: { detected: true } });   // caution
+    assert.equal(role(), "status");
+    PL.showBanner(view, { verdict: "notice", title: "Privacy", error: "Text" });
+    assert.equal(role(), "status");
+});
+
 test("banner chips are sorted bad, then warn, then good", () => {
     const { PL, ctx } = load(manifest.content_scripts[0]);
     const view = mailView(ctx.document);

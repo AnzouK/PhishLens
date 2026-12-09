@@ -334,6 +334,8 @@
     "ago_d": "il y a {n} j",
     "confirm_clear": "Supprimer tout l'historique enregistré sur cet appareil ? Cette action est définitive.",
     "confirm_remove": "Retirer cette entrée de l'historique ?",
+    "remove_entry": "Retirer",
+    "remove_entry_title": "Retirer cette entrée de l'historique",
     "testing": "Test en cours…",
     "url_scheme": "L'URL doit commencer par http:// ou https://",
     "custom_url_http_confirm": "Cette adresse utilise http:// et non https:// : vos e-mails traverseraient Internet sans chiffrement. L'utiliser quand même ?",
