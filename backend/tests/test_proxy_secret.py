@@ -62,3 +62,28 @@ def test_secret_set_checked_before_routes(client, monkeypatch):
 def test_secret_set_right_header_passes(client, monkeypatch):
     monkeypatch.setattr(eb, "PROXY_SECRET", SECRET)
     assert client.get("/health", headers={"X-PhishLens-Proxy": SECRET}).status_code == 200
+
+
+OLD, NEW = "old-secret-0123456789", "new-secret-9876543210"
+
+
+@pytest.mark.parametrize("value", [f"{OLD},{NEW}", f" {OLD} , {NEW} ", f"{OLD},,{NEW},"])
+def test_several_secrets_are_each_accepted(client, monkeypatch, value):
+    # rotation: the server knows both while the proxy moves to the new one
+    monkeypatch.setattr(eb, "PROXY_SECRET", value)
+    for secret in (OLD, NEW):
+        assert client.get("/health", headers={"X-PhishLens-Proxy": secret}).status_code == 200
+    for wrong in ("", ",", OLD + "," + NEW, OLD[:-1], "other", " "):
+        r = client.get("/health", headers={"X-PhishLens-Proxy": wrong})
+        assert r.status_code == 403, wrong
+        assert OLD not in r.text and NEW not in r.text
+    assert client.get("/health").status_code == 403
+
+
+@pytest.mark.parametrize("value", [",", " , ", ",,"])
+def test_only_empty_items_refuse_everything(client, monkeypatch, value):
+    # a value that holds no secret must not open the server
+    monkeypatch.setattr(eb, "PROXY_SECRET", value)
+    assert client.get("/health").status_code == 403
+    assert client.get("/health", headers={"X-PhishLens-Proxy": ""}).status_code == 403
+    assert client.get("/health", headers={"X-PhishLens-Proxy": ","}).status_code == 403

@@ -65,7 +65,9 @@ METRICS_ENABLED = os.environ.get("METRICS_ENABLED", "1") != "0"
 # Secret shared with the reverse proxy (the phishlens.dev Pages Function).
 # When set, requests without it in X-PhishLens-Proxy get a 403. That stops
 # people from calling the host directly and forging X-Forwarded-For to
-# dodge the rate limits. Leave it empty for self-hosted Docker.
+# dodge the rate limits. Several secrets separated by commas are all
+# accepted, to change it without downtime. Leave it empty for self-hosted
+# Docker.
 PROXY_SECRET = os.environ.get("PROXY_SECRET", "")
 ENABLE_DBL = os.environ.get("REPUTATION_ENABLE_DBL", "1") != "0"
 # The metadata Random Forest was trained on old corpora whose headers

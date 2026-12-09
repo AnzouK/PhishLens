@@ -238,11 +238,22 @@ app.add_middleware(
 async def _require_proxy_secret(request: Request, call_next):
     """Require the X-PhishLens-Proxy header when PROXY_SECRET is set.
 
-    The comparison is constant-time and neither value is ever logged.
+    PROXY_SECRET can hold several secrets separated by commas, so that
+    the secret can be changed without downtime: add the new one here,
+    change it in the proxy, then remove the old one. Each comparison is
+    constant-time, every secret is compared whatever the result of the
+    others, and no value is ever logged.
     """
     if PROXY_SECRET:
-        sent = request.headers.get("x-phishlens-proxy", "")
-        if not hmac.compare_digest(sent.encode(), PROXY_SECRET.encode()):
+        sent = request.headers.get("x-phishlens-proxy", "").encode()
+        ok = False
+        for secret in PROXY_SECRET.split(","):
+            secret = secret.strip()
+            # An empty item ("a,,b", a trailing comma) is not a secret:
+            # it would accept a request without the header.
+            if secret and hmac.compare_digest(sent, secret.encode()):
+                ok = True
+        if not ok:
             return JSONResponse({"detail": "Forbidden."}, status_code=403)
     return await call_next(request)
 
