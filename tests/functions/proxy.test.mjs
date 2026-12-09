@@ -81,3 +81,31 @@ test("paths outside the API are left to the static site", async () => {
   assert.equal(calls.length, 0);
   assert.equal(await response.text(), "static page");
 });
+
+test("a backend that cannot be reached gives a clean 502 in JSON", async () => {
+  const logged = [];
+  const error = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  globalThis.fetch = async () => {
+    throw new TypeError("fetch failed: https://phishlens-backend.example refused the connection");
+  };
+  try {
+    const request = new Request("https://phishlens.dev/analyse", { method: "POST", body: "{}" });
+    const response = await onRequest({ request, next: async () => new Response("static page"), env: { PROXY_SECRET: "s3cret" } });
+    assert.equal(response.status, 502);
+    assert.equal(response.headers.get("content-type"), "application/json");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("x-frame-options"), "DENY");
+    assert.match(response.headers.get("strict-transport-security"), /max-age=31536000/);
+    assert.equal(response.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+    assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const body = await response.json();
+    assert.equal(typeof body.detail, "string");
+    // neither the answer nor the log carries the backend address or the secret
+    assert.doesNotMatch(JSON.stringify(body) + logged.join(" "), /example|s3cret|run\.app/);
+    assert.equal(logged.length, 1);
+  } finally {
+    console.error = error;
+  }
+});

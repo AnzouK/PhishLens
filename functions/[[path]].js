@@ -63,11 +63,28 @@ export async function onRequest({ request, next, env }) {
   if (env.PROXY_SECRET) headers.set("x-phishlens-proxy", env.PROXY_SECRET);
 
   const hasBody = !["GET", "HEAD"].includes(request.method);
-  const response = await fetch(target, {
-    method: request.method,
-    headers,
-    body: hasBody ? request.body : undefined,
-    redirect: "manual",
-  });
+  let response;
+  try {
+    response = await fetch(target, {
+      method: request.method,
+      headers,
+      body: hasBody ? request.body : undefined,
+      redirect: "manual",
+    });
+  } catch (e) {
+    // The backend did not answer (network error, connection reset). Left
+    // uncaught, Cloudflare would send its own HTML error page, without the
+    // security headers and unreadable for a caller on another origin. The
+    // backend allows every origin (it uses no cookies), so this does too.
+    console.error("backend unreachable:", e?.name || "error");
+    return withSecurityHeaders(JSON.stringify({ detail: "The PhishLens server could not be reached. Please try again." }), {
+      status: 502,
+      headers: {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+        "access-control-allow-origin": "*",
+      },
+    });
+  }
   return withSecurityHeaders(response.body, response);
 }
