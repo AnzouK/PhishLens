@@ -46,13 +46,34 @@ PL.olInject = function olInject() {
     subject.insertAdjacentElement("afterend", btn);
 };
 
+// Text of `root` in page order, without entering any element `skip`
+// accepts, cut at `limit` characters. The "[Draft]" label is looked for
+// around a message, never in a message: an email is free to start with
+// that word, and it must still be scanned.
+function textOutside(root, skip, limit = 300) {
+    let out = "";
+    const walk = (node) => {
+        if (out.length >= limit) return;
+        if (node.nodeType === 3) { out += node.data; return; }
+        if (node.nodeType !== 1 || skip(node)) return;
+        for (const child of node.childNodes) {
+            walk(child);
+            if (out.length >= limit) return;
+        }
+    };
+    walk(root);
+    return out.slice(0, limit);
+}
+PL.olTextOutside = textOutside;
+
 function isDraft(body) {
+    const isBody = (node) => node.matches(SEL.body);
     let el = body;
     for (let i = 0; i < 8 && el && el !== document.body; i++) {
         el = el.parentElement;
         if (!el) break;
         if (el.querySelector('[contenteditable="true"]')) return true;
-        if (DRAFT_RE.test((el.innerText || "").slice(0, 300))) return true;
+        if (DRAFT_RE.test(textOutside(el, isBody))) return true;
         if (el.querySelector(SEL.from)) return false;   // reached the message card
     }
     return false;

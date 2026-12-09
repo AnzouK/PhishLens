@@ -95,7 +95,7 @@ test("a draft with an editor is never the scanned message", async () => {
     assert.equal(payload.client_context.thread_messages, 1);
 });
 
-for (const label of ["[Draft]", "[Brouillon]", "[Entwurf]", "[Rascunho]"]) {
+for (const label of ["[Draft]", "[Brouillon]", "[Borrador]", "[Rascunho]", "[Entwurf]", "[Bozza]", "[Concept]"]) {
     test(`a message marked ${label} is a draft`, async () => {
         const { scan } = page([
             { from: "Ana Silva<ana@corp.example>" },
@@ -105,18 +105,49 @@ for (const label of ["[Draft]", "[Brouillon]", "[Entwurf]", "[Rascunho]"]) {
         assert.equal(payload.raw_text, TEXT);
         assert.equal(payload.client_context.thread_messages, 1);
     });
+
+    // The label counts around a message, not in it: an email that starts
+    // with the word would otherwise be skipped, and the message before it
+    // in the conversation scanned in its place.
+    test(`a received message that starts with ${label} is scanned`, async () => {
+        const text = `${label} Your account is on hold, confirm your password today to keep it.`;
+        const { scan } = page([
+            { from: "Ana Silva<ana@corp.example>", text: "First message of the conversation, sent on Monday." },
+            { from: "Mallory<mallory@attacker.example>", text },
+        ]);
+        const payload = await scan();
+        assert.equal(payload.raw_text, text);
+        assert.equal(payload.sender_email, "mallory@attacker.example");
+        assert.equal(payload.client_context.thread_messages, 2);
+    });
 }
 
-// Known gap, kept as a todo so it stays visible: isDraft looks for the
-// "[Draft]" label in the first 300 characters of every ancestor of the
-// body, and the nearest ancestors hold nothing but the body's own text.
-// A received email that starts with "[Draft]" is therefore skipped.
-test("the word Draft in a received message does not make it a draft", { todo: "isDraft reads the label in the message's own text" }, async () => {
+test("the word Draft in a received message does not make it a draft", async () => {
     const text = "Here is the [Draft] of the contract we talked about last week.";
     const { scan } = page([{ from: "Ana Silva<ana@corp.example>", text }]);
     const payload = await scan();
     assert.equal(payload.raw_text, text);
     assert.equal(payload.client_context.thread_messages, 1);
+});
+
+test("the word Draft in an earlier message does not hide the next one", async () => {
+    // The second message has no From line, so the search climbs to the
+    // pane, which holds the first message too.
+    const { scan } = page([
+        { from: "Mallory<mallory@attacker.example>", text: "[Draft] First message of the conversation, sent on Monday." },
+        {},
+    ]);
+    const payload = await scan();
+    assert.equal(payload.raw_text, TEXT);
+    assert.equal(payload.client_context.thread_messages, 2);
+});
+
+test("the text around a message is read without entering a message", () => {
+    const { PL, pane } = page([{ draft: "label", label: "[Draft]", from: "Ana Silva<ana@corp.example>" }]);
+    const isBody = (n) => n.matches('[id^="UniqueMessageBody"]');
+    assert.equal(PL.olTextOutside(pane, isBody), "Budget review[Draft]Ana Silva<ana@corp.example>");
+    assert.equal(PL.olTextOutside(pane, isBody, 6), "Budget");
+    assert.ok(PL.olTextOutside(pane, () => false).includes(TEXT));
 });
 
 test("the word Draft far into a received message is only text", async () => {
