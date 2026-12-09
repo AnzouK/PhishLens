@@ -31,8 +31,9 @@ HF_MODEL_REVISION = os.environ.get("HF_MODEL_REVISION") or None
 # revision>), for example a read-only network mount. When MODEL_DIR has
 # no copy, the model is copied from there to MODEL_DIR instead of being
 # downloaded; if that fails, it is downloaded as usual (model_cache.py).
-# MODEL_DIR itself must stay on a local disk.
-MODEL_CACHE_DIR = Path(os.environ["MODEL_CACHE_DIR"]) if os.environ.get("MODEL_CACHE_DIR") else None
+# MODEL_DIR itself must stay on a local disk. Empty or blank means unset.
+_cache_dir = os.environ.get("MODEL_CACHE_DIR", "").strip()
+MODEL_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
 # float32 by default because it is faster than float16 on most CPUs.
 MODEL_DTYPE = os.environ.get("MODEL_DTYPE", "float32")
 MAX_LEN = 256  # tokens, same as in training
@@ -48,9 +49,8 @@ HF_AGENTS_REVISION = os.environ.get("HF_AGENTS_REVISION") or None  # see HF_MODE
 # Same as MODEL_CACHE_DIR for url_agent.skops and metadata_agent.skops:
 # AGENTS_CACHE_DIR/<owner>--<name>@<revision>/ is copied to the local
 # agents folder.
-AGENTS_CACHE_DIR = (
-    Path(os.environ["AGENTS_CACHE_DIR"]) if os.environ.get("AGENTS_CACHE_DIR") else None
-)
+_cache_dir = os.environ.get("AGENTS_CACHE_DIR", "").strip()
+AGENTS_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
 # skops files are loaded with a type allowlist. Pickle (joblib) runs code
 # when loaded, so it is refused unless AGENTS_ALLOW_PICKLE=1 (only for an
 # old local copy of the agents that was never converted).

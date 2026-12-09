@@ -4,8 +4,10 @@ transformers and LIME: the real model never loads in CI."""
 from __future__ import annotations
 
 import contextlib
+import logging
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -114,6 +116,7 @@ def test_explain_orders_by_weight_and_keeps_at_least_five(loaded):
 def test_load_uses_a_local_checkpoint(tmp_path, fake_torch, monkeypatch):
     (tmp_path / "config.json").write_text("{}")
     (tmp_path / "tokenizer_config.json").write_text("{}")
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
     calls = {}
 
     class Auto:
@@ -143,6 +146,92 @@ def test_load_uses_a_local_checkpoint(tmp_path, fake_torch, monkeypatch):
     assert calls["AutoModelForSequenceClassification"][1]["torch_dtype"] == "float32"
     text_model.unload()
     assert text_model.STATE == {}
+
+
+def _checkpoint(folder, weights):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text("{}")
+    (folder / "tokenizer_config.json").write_text("{}")
+    (folder / "model.safetensors").write_bytes(weights)
+
+
+@pytest.fixture
+def cache_start(tmp_path, fake_torch, monkeypatch):
+    """load() with a model cache, a transformers that refuses weights
+    starting with "bad", and a Hugging Face stand-in that records its
+    calls and writes the weights given in `hub.weights`."""
+    repo, sha, name = (
+        "owner/model",
+        "0123456789abcdef0123456789abcdef01234567",
+        "owner--model@0123456789ab",
+    )
+    hub = types.SimpleNamespace(calls=[], weights=b"good", name=name)
+    hub.cache, hub.local = tmp_path / "cache", tmp_path / "local"
+
+    def snapshot_download(repo_id, revision, local_dir):
+        hub.calls.append(local_dir)
+        _checkpoint(Path(local_dir), hub.weights)
+
+    class Auto:
+        @classmethod
+        def from_pretrained(cls, path, **kw):
+            if (Path(path) / "model.safetensors").read_bytes().startswith(b"bad"):
+                raise ValueError("header too large")
+            return types.SimpleNamespace(to=lambda d: types.SimpleNamespace(eval=lambda: None))
+
+    transformers = types.ModuleType("transformers")
+    transformers.AutoTokenizer = Auto
+    transformers.AutoModelForSequenceClassification = Auto
+    hf = types.ModuleType("huggingface_hub")
+    hf.snapshot_download = snapshot_download
+    lime_text = types.ModuleType("lime.lime_text")
+    lime_text.LimeTextExplainer = lambda **kw: "explainer"
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hf)
+    monkeypatch.setitem(sys.modules, "lime", types.ModuleType("lime"))
+    monkeypatch.setitem(sys.modules, "lime.lime_text", lime_text)
+    monkeypatch.setattr(text_model, "STATE", {})
+    monkeypatch.setattr(text_model, "_FROM_CACHE", set())
+    ensure = text_model.ensure_model_available
+    monkeypatch.setattr(ensure, "__defaults__", (hub.local, repo, sha))
+    monkeypatch.setattr(ensure, "__kwdefaults__", {"cache_dir": hub.cache})
+    return hub
+
+
+def test_damaged_copy_from_the_cache_is_replaced_by_a_download(cache_start, caplog):
+    hub = cache_start
+    _checkpoint(hub.cache / hub.name, b"bad!")  # right size, wrong content
+    with caplog.at_level(logging.WARNING, logger="phishlens.text_model"):
+        text_model.load()
+    target = hub.local / hub.name
+    assert hub.calls == [str(target)] and "does not load" in caplog.text
+    assert (target / "model.safetensors").read_bytes() == b"good"
+    assert text_model.STATE["lime"] == "explainer" and not text_model._FROM_CACHE
+
+
+def test_good_copy_from_the_cache_loads_without_the_hub(cache_start):
+    _checkpoint(cache_start.cache / cache_start.name, b"good")
+    text_model.load()
+    assert cache_start.calls == [] and text_model.STATE["device"] == "cpu"
+
+
+def test_second_load_failure_after_the_download_goes_up(cache_start):
+    hub = cache_start
+    _checkpoint(hub.cache / hub.name, b"bad!")
+    hub.weights = b"bad too"
+    with pytest.raises(ValueError, match="header too large"):
+        text_model.load()
+    assert len(hub.calls) == 1 and text_model.STATE == {}
+
+
+def test_load_failure_of_a_local_model_goes_up_and_keeps_the_files(cache_start):
+    # not copied from the cache by this process: nothing is removed or retried
+    hub = cache_start
+    _checkpoint(hub.local / hub.name, b"bad!")
+    _checkpoint(hub.cache / hub.name, b"good")
+    with pytest.raises(ValueError, match="header too large"):
+        text_model.load()
+    assert hub.calls == [] and (hub.local / hub.name / "model.safetensors").read_bytes() == b"bad!"
 
 
 def test_missing_checkpoint_without_hub_library_is_a_clear_error(tmp_path, monkeypatch):
@@ -205,6 +294,7 @@ def test_each_repository_has_its_own_folder(tmp_path, monkeypatch):
         d.mkdir(exist_ok=True)
         (d / "config.json").write_text("{}")
         (d / "tokenizer_config.json").write_text("{}")
+        (d / "model.safetensors").write_bytes(b"weights")
     # legacy layout: a checkpoint directly in the folder is the v1 model
     assert text_model.ensure_model_available(tmp_path, text_model.LEGACY_REPO) == tmp_path
     assert (

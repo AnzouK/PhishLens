@@ -49,7 +49,7 @@ try:
     _HTTPX_AVAILABLE = True
 except ImportError:
     _HTTPX_AVAILABLE = False
-    logger.warning("httpx not installed: reputation lookups disabled. pip install httpx>=0.27")
+    logger.warning("httpx not installed: reputation lookups disabled. pip install 'httpx>=0.29.0'")
 
 
 # Configuration, overridable through environment variables

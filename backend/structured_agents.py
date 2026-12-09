@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -32,6 +33,9 @@ AGENTS_DIR = Path("./agents")
 _URL_AGENT = None
 _METADATA_AGENT = None
 _FEATURE_EXTRACT = None
+# Agent files copied from the cache by this process: if one does not
+# load, _init_agent removes it and asks Hugging Face instead.
+_FROM_CACHE: set[Path] = set()
 
 
 def _hf_fetch(filename: str) -> Path | None:
@@ -66,7 +70,12 @@ def _cache_fetch(filename: str) -> Path | None:
         local = AGENTS_DIR / name / filename
         if local.is_file():
             return local
-        src = AGENTS_CACHE_DIR / name / filename
+        folder = AGENTS_CACHE_DIR / name
+        # A symbolic link in place of the folder is refused, like one in
+        # place of the file (copy_file).
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            raise OSError(f"{folder} is not a folder")
+        src = folder / filename
         size = model_cache.copy_file(src, local)
     except Exception as e:
         logger.warning(
@@ -76,6 +85,7 @@ def _cache_fetch(filename: str) -> Path | None:
             e,
         )
         return None
+    _FROM_CACHE.add(local)
     logger.info("%s copied from the cache %s into %s (%d bytes).", filename, src, local, size)
     return local
 
@@ -119,7 +129,25 @@ def _init_agent(stem: str, env_var: str, factory):
         path = _resolve_agent_file(stem, env_var)
         if not path:
             return None
-        agent = _load_agent(factory(), path)
+        try:
+            agent = _load_agent(factory(), path)
+        except Exception as e:
+            if path not in _FROM_CACHE:
+                raise
+            # Right size, but the file does not load (damaged in the
+            # cache): remove the copy and ask Hugging Face, once.
+            logger.warning(
+                "%s copied from the cache does not load (%s): removing it and asking "
+                "Hugging Face instead.",
+                path.name,
+                e,
+            )
+            _FROM_CACHE.discard(path)
+            path.unlink(missing_ok=True)
+            path = _hf_fetch(f"{stem}.skops")
+            if not path:
+                return None
+            agent = _load_agent(factory(), path)
         logger.info("Loaded trained %s from %s", stem, path)
         return agent
     except Exception as e:

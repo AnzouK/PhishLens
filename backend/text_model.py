@@ -25,6 +25,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import shutil
+import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -54,6 +57,9 @@ META_FILE = "phishlens_text_agent.json"
 logger = logging.getLogger("phishlens.text_model")
 
 STATE: dict[str, Any] = {}
+# Model folders copied from the cache by this process: if one does not
+# load, load() removes it and downloads the model instead.
+_FROM_CACHE: set[Path] = set()
 
 
 def _pick_device() -> str:
@@ -67,9 +73,46 @@ def _pick_device() -> str:
     return "cpu"
 
 
+def _regular(path: Path) -> bool:
+    """A regular file that is not empty (a symbolic link is not followed)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
+def _has_weights(path: Path) -> bool:
+    """True when the folder holds weights: a non-empty *.safetensors or
+    *.bin file, or, for weights split in several files, every file named
+    in model.safetensors.index.json."""
+    index = path / "model.safetensors.index.json"
+    try:
+        if os.path.lexists(index):
+            if not _regular(index):
+                return False
+            shards = set(json.loads(index.read_text())["weight_map"].values())
+            return bool(shards) and all(
+                isinstance(s, str) and model_cache.single_component(s) and _regular(path / s)
+                for s in shards
+            )
+        return any(
+            n.endswith((".safetensors", ".bin")) and _regular(path / n) for n in os.listdir(path)
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _complete(path: Path) -> bool:
-    must_have = {"config.json", "tokenizer_config.json"}
-    return path.is_dir() and must_have.issubset({p.name for p in path.iterdir()})
+    """Configuration, tokenizer and weights are all there. Without the
+    weights, a download or a copy that stopped half way would be taken
+    for a model and fail at load on every start."""
+    return (
+        path.is_dir()
+        and _regular(path / "config.json")
+        and _regular(path / "tokenizer_config.json")
+        and _has_weights(path)
+    )
 
 
 def _copy_from_cache(cache_dir: Path, name: str, target: Path) -> bool:
@@ -81,15 +124,17 @@ def _copy_from_cache(cache_dir: Path, name: str, target: Path) -> bool:
         if not model_cache.single_component(name):
             raise OSError(f"{name!r} is not a folder name")
         src = cache_dir / name
-        if not _complete(src) or not any(
-            p.suffix in (".safetensors", ".bin") and p.is_file() for p in src.iterdir()
-        ):
+        # lstat first: _complete would follow a symbolic link.
+        if not stat.S_ISDIR(os.lstat(src).st_mode):
+            raise OSError(f"{src} is not a folder")
+        if not _complete(src):
             raise OSError("no complete copy there (configuration, tokenizer and weights)")
         start = time.monotonic()
         files, size = model_cache.copy_tree(src, target)
     except Exception as e:
         logger.warning("Model cache %s not used for %s (%s).", cache_dir, name, e)
         return _complete(target)
+    _FROM_CACHE.add(target)
     logger.info(
         "Text model copied from the cache %s into %s (%d files, %d bytes, %.1f s).",
         src,
@@ -122,6 +167,14 @@ def ensure_model_available(
     downloaded from Hugging Face.
     """
     name = model_cache.folder_name(repo, revision)
+    # Checked before any path is built from the name. Such a name (a
+    # revision like "refs/pr/1") still works locally and with Hugging
+    # Face, as it always did; only the cache is left out.
+    if cache_dir is not None and not model_cache.single_component(name):
+        logger.warning(
+            "Model cache %s not used for %s (%r is not a folder name).", cache_dir, repo, name
+        )
+        cache_dir = None
     target = model_dir / name
     if not revision:
         logger.warning("HF_MODEL_REVISION is not set: the latest commit of %s is used.", repo)
@@ -214,19 +267,41 @@ def _load_tokenizer(model_dir: Path):
         return tok
 
 
+def _load_from(model_dir: Path, device: str, dtype):
+    from transformers import AutoModelForSequenceClassification
+
+    tok = _load_tokenizer(model_dir)
+    model = AutoModelForSequenceClassification.from_pretrained(str(model_dir), torch_dtype=dtype)
+    model.to(device).eval()
+    return tok, model, read_meta(model_dir)
+
+
 def load() -> None:
     """Load the tokenizer, the model and the LIME explainer into STATE."""
     import torch
     from lime.lime_text import LimeTextExplainer
-    from transformers import AutoModelForSequenceClassification
 
     model_dir = ensure_model_available()
     device = _pick_device()
     dtype = torch.float16 if MODEL_DTYPE == "float16" else torch.float32
-    tok = _load_tokenizer(model_dir)
-    model = AutoModelForSequenceClassification.from_pretrained(str(model_dir), torch_dtype=dtype)
-    model.to(device).eval()
-    meta = read_meta(model_dir)
+    try:
+        tok, model, meta = _load_from(model_dir, device, dtype)
+    except Exception as e:
+        if model_dir not in _FROM_CACHE:
+            raise
+        # The sizes matched but the content does not load (a damaged file
+        # in the cache): the cache must not stop a start, so the copy is
+        # removed and the model downloaded, once.
+        logger.warning(
+            "The text model copied from the cache does not load (%s): removing %s "
+            "and downloading it from Hugging Face instead.",
+            e,
+            model_dir,
+        )
+        _FROM_CACHE.discard(model_dir)
+        shutil.rmtree(model_dir, ignore_errors=True)
+        model_dir = ensure_model_available(cache_dir=None)
+        tok, model, meta = _load_from(model_dir, device, dtype)
     STATE.update(
         tokenizer=tok,
         model=model,
