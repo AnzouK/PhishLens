@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import json
 import logging
 import os
 import threading
@@ -79,6 +80,7 @@ from sender_trust import (
     synthesize_auth_results,
 )
 from settings import (
+    ANALYSIS_LOG,
     CORS_ALLOW_ORIGINS,
     CRYPTO_LINK_RULE,
     CRYPTO_LINK_TEXT_MIN,
@@ -282,6 +284,69 @@ if METRICS_ENABLED:
 def _count_verdict(endpoint: str, is_phishing: bool, trust_path: str) -> None:
     if _VERDICTS is not None:
         _VERDICTS.labels(endpoint, "phishing" if is_phishing else "safe", trust_path).inc()
+
+
+# The analysis log (ANALYSIS_LOG=1): one JSON line per analysis, made of
+# these keys only. Every value is a flag, a number or a word from a fixed
+# list in the code, so nothing an email contains can end up in it.
+ANALYSIS_LOG_KEYS = (
+    "endpoint",
+    "verdict",
+    "trust_path",
+    "auth_source",
+    "forced_by",
+    "cached",
+    "duration_ms",
+    "model_cache",
+)
+_LOGGED_WORDS = {
+    "verdict": ("phishing", "safe"),
+    "trust_path": (
+        "trusted_sender",
+        "crypto_verified",
+        "dmarc_verified",
+        "gmail_inbox_soft",
+        "outlook_internal",
+        "default",
+        "parent_trusted",
+    ),
+    "auth_source": ("headers", "gmail_ui", "none"),
+}
+analysis_logger = logging.getLogger("phishlens.analysis")
+
+
+def _analysis_line(
+    endpoint: str, started: float, result: dict[str, Any] | None = None, **known: Any
+) -> dict[str, Any]:
+    """What _log_analysis writes for one request.
+
+    `result` is the response of the endpoint: only the fields named in
+    _LOGGED_WORDS and forced_by are read from it, and a value outside the
+    fixed lists is dropped.
+    """
+    seen = {**(result or {}), **known}
+    line: dict[str, Any] = {"endpoint": endpoint}
+    for key, words in _LOGGED_WORDS.items():
+        if seen.get(key) in words:
+            line[key] = seen[key]
+    if "forced_by" in seen:
+        line["forced_by"] = [s for s in fusion.FORCING_SIGNS if s in (seen["forced_by"] or ())]
+    line["cached"] = bool(seen.get("cached"))
+    line["duration_ms"] = round((time.monotonic() - started) * 1000)
+    # Known once the text model is loaded: True when this process took it
+    # from MODEL_CACHE_DIR at startup instead of the local disk or
+    # Hugging Face.
+    if "from_cache" in text_model.STATE:
+        line["model_cache"] = bool(text_model.STATE["from_cache"])
+    return line
+
+
+def _log_analysis(
+    endpoint: str, started: float, result: dict[str, Any] | None = None, **known: Any
+) -> None:
+    if ANALYSIS_LOG:
+        line = _analysis_line(endpoint, started, result, **known)
+        analysis_logger.info(json.dumps(line, separators=(",", ":")))
 
 
 # Identical requests get the cached answer for 24 h (result_cache.py), or
@@ -711,6 +776,7 @@ def explain(request: Request, req: AnalyseRequest):
 
     The endpoint is sync, so FastAPI runs it in a worker thread.
     """
+    started = time.monotonic()
     body, _, headers, _ = _resolve_email(req)
     if not body:
         raise HTTPException(400, "Could not extract any text from this email.")
@@ -718,6 +784,7 @@ def explain(request: Request, req: AnalyseRequest):
     cache_key = make_key("explain", {"body": text[:800], "n": text_model.LIME_NUM_SAMPLES})
     cached = _RESULT_CACHE.get(cache_key)
     if cached is not None:
+        _log_analysis("/explain", started, cached=True)
         return cached
     # Taken after the cache: an answer already computed costs nothing.
     _EXPLAIN_SLOTS.take()
@@ -728,6 +795,7 @@ def explain(request: Request, req: AnalyseRequest):
     finally:
         _EXPLAIN_SLOTS.release()
     _RESULT_CACHE.set(cache_key, result)
+    _log_analysis("/explain", started)
     return result
 
 
@@ -974,12 +1042,14 @@ def _auth_source(headers: dict[str, str]) -> str:
 @app.post("/analyse")
 @_rate_limited(RATE_LIMIT_ANALYSE)
 async def analyse(request: Request, req: AnalyseRequest):
+    started = time.monotonic()
     cache_key = make_key("analyse", req.model_dump())
     cached = _RESULT_CACHE.get(cache_key)
     if cached is not None:
         _count_verdict(
             "/analyse", cached.get("verdict") == "phishing", cached.get("trust_path", "default")
         )
+        _log_analysis("/analyse", started, cached, cached=True)
         return {**cached, "cached": True}
 
     # Parsing a large email is CPU work, so keep it off the event loop.
@@ -1066,6 +1136,7 @@ async def analyse(request: Request, req: AnalyseRequest):
         # a link blocklisted later is caught on the next scan.
         ttl = SAFE_WITH_LINKS_CACHE_TTL if urls and not verdict.is_phishing else None
         _RESULT_CACHE.set(cache_key, result, ttl=ttl)
+    _log_analysis("/analyse", started, result)
     return result
 
 
@@ -1139,11 +1210,19 @@ def _score_attachment_text(text: str, urls: list[str]) -> tuple[float, float]:
 async def analyse_attachment(request: Request, req: AttachmentRequest):
     if not _ATTACHMENTS_AVAILABLE:
         raise HTTPException(501, "Attachment analysis is not available on this server.")
+    started = time.monotonic()
     _ATTACHMENT_SLOTS.take()
     try:
-        return await _analyse_attachment(req)
+        result = await _analyse_attachment(req)
     finally:
         _ATTACHMENT_SLOTS.release()
+    _log_analysis(
+        "/analyse_attachment",
+        started,
+        verdict=result["verdict"],
+        trust_path="parent_trusted" if result["parent_trusted"] else "default",
+    )
+    return result
 
 
 async def _analyse_attachment(req: AttachmentRequest) -> dict[str, Any]:

@@ -62,6 +62,12 @@ PORT = int(os.environ.get("PORT", "8000"))
 # can restrict this.
 CORS_ALLOW_ORIGINS = os.environ.get("CORS_ALLOW_ORIGINS", "*").split(",")
 METRICS_ENABLED = os.environ.get("METRICS_ENABLED", "1") != "0"
+# One JSON line per analysis in the log: endpoint, verdict, trust path,
+# where the sender checks came from, what forced the verdict, cached or
+# not, duration. Nothing of the email itself. Off by default: the privacy
+# policy lists what the logs hold and verdicts are not in it, so a server
+# that turns this on must say so to its users.
+ANALYSIS_LOG = os.environ.get("ANALYSIS_LOG", "0") == "1"
 # Secret shared with the reverse proxy (the phishlens.dev Pages Function).
 # When set, requests without it in X-PhishLens-Proxy get a 403. That stops
 # people from calling the host directly and forging X-Forwarded-For to

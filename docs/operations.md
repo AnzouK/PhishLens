@@ -268,6 +268,7 @@ instance's memory, exactly like the download it replaces.
 | `FEEDBACK_DIR` | empty | Where user reports are kept; empty refuses them |
 | `FEEDBACK_NOTIFY_URL` | empty | `https://` address told about each new report (an [ntfy](https://ntfy.sh) topic works); never the report's text |
 | `METRICS_ENABLED` / `LOG_LEVEL` | `1` / `INFO` | Prometheus metrics on `/metrics`; log level |
+| `ANALYSIS_LOG` | `0` | `1` writes one JSON line per analysis to the log, with no email content; see [Observe](#observe) |
 
 The rest is in `backend/settings.py`.
 
@@ -312,6 +313,24 @@ from answering it. There, look at the logs instead:
 
 The share of phishing verdicts cannot be read there: verdicts are
 counted in `/metrics` only and are not written to the logs.
+
+A server can write them itself with `ANALYSIS_LOG=1` (off by default,
+and off on PhishLens Cloud). Each call to `/analyse`,
+`/analyse_attachment` and `/explain` that returns a result then adds one
+line to the log (logger `phishlens.analysis`):
+
+```json
+{"endpoint":"/analyse","verdict":"safe","trust_path":"crypto_verified","auth_source":"headers","forced_by":[],"cached":false,"duration_ms":212,"model_cache":false}
+```
+
+Those eight keys are the only ones, and a key that does not apply is
+left out (`/explain` has no verdict; `model_cache`, which says whether
+the text model was copied from `MODEL_CACHE_DIR` at this start, appears
+once the model is loaded). The values are flags, a duration and words
+from fixed lists in the code: never a text, a subject, a sender, a
+domain, a link, an address or a file name. The privacy policy lists what
+the logs hold and verdicts are not in it, so tell your users before you
+turn this on for a server other people use.
 
 Logs go to stdout (`docker logs phishlens`, Cloud Logging on PhishLens
 Cloud). Email content is never logged.

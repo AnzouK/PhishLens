@@ -328,9 +328,12 @@ def load() -> None:
         shutil.rmtree(model_dir, ignore_errors=True)
         model_dir = ensure_model_available(cache_dir=None)
         tok, model, meta = _load_from(model_dir, device, dtype)
+        from_cache = False
     else:
+        from_cache = model_dir in _FROM_CACHE
         _FROM_CACHE.discard(model_dir)
     STATE.update(
+        from_cache=from_cache,
         tokenizer=tok,
         model=model,
         device=device,
