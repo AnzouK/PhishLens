@@ -7,6 +7,68 @@ backend share one version number.
 
 ## [Unreleased]
 
+### Added
+- History: each entry of the popup's history has a visible "Remove"
+  button, reachable with the keyboard. Before, an entry could only be
+  removed with Shift+click, which nothing on screen said.
+- Screen readers announce the banner: at once for a phishing verdict or
+  an error, at the next pause for the others. The File and Paste tabs of
+  the popup answer the arrow keys, Home and End.
+- The server refuses heavy work it cannot take: at most 2 explanations
+  and 2 attachment analyses run at a time (`MAX_CONCURRENT_EXPLAIN`,
+  `MAX_CONCURRENT_ATTACHMENT`), and one more gets `503` with
+  `Retry-After` at once instead of waiting behind the others. The
+  extension and the website show the message and the user can retry.
+- `REPUTATION_CACHE_MAX` (50,000 by default) caps the number of URL
+  verdicts kept; over it the oldest go at the hourly purge.
+- `PROXY_SECRET` accepts several secrets separated by commas, so the
+  secret shared with the reverse proxy can be changed without downtime.
+- `URLHAUS_MAX_PER_SCAN` (20 by default): the links of one scan looked
+  up in URLhaus.
+
+### Changed
+- `/health` answers `"status": "starting"` until the text model is
+  loaded, then `"ok"`. The HTTP code stays 200. At startup the model now
+  scores one test sentence before it is put in service: weights that
+  load but do not work are found then, and a copy taken from the model
+  cache that fails this test is replaced by a download, like one that
+  does not load. The Docker health checks call `/health`.
+- The header model (`METADATA_MODEL_ENABLED`, off by default) is no
+  longer downloaded, copied or kept in memory while it is off. `/health`
+  then reports `rules` for the metadata agent.
+- An email whose text holds invisible characters is scored in one model
+  call instead of two. The scores are the same.
+- Threat intel on emails and attachments with many links: URLhaus is
+  asked about the first 20 links of a scan, 8 at a time, and the
+  Spamhaus DBL once per site instead of once per link. A link URLhaus
+  was not asked about is not kept in the cache as clean.
+- The hints sent with a scan (`client_context`, `parent_email`) are
+  typed. Unknown hints are ignored, a flag that is not a boolean or a
+  field of the wrong type gets `422`, and what an email's author
+  controls (subject, link lists) is cut to a fixed size instead of
+  refused, so that it cannot make a scan fail.
+- The website's form accepts the same file types as the extension: it
+  now reads the extension's own list instead of a shorter copy (SVG,
+  MHT, TIFF, BMP, Office templates and others were refused there).
+- The one-time tool that converts old agent files to skops moved from
+  `backend/` to `scripts/convert_agents_to_skops.py`, and is no longer
+  in the server image.
+
+### Fixed
+- PDF: a link attached to a button or an image was missed when the PDF
+  stores its objects compressed, as most recent PDFs do. Such links are
+  now read, checked against threat intel and counted like the others.
+- A Reply-To address in the sender's own organisation
+  (`support@help.example.com` for mail from `example.com`) no longer
+  raises the sender score as if replies went elsewhere. A Reply-To in
+  another organisation still does.
+- When the server behind phishlens.dev cannot be reached, the site's
+  API answers a JSON `502` with the usual security headers instead of
+  an HTML error page.
+- A 7z or RAR archive whose listing declares small files and delivers
+  larger ones: the total size of the inner files analysed is now counted
+  on what was really read.
+
 ## [2.4.0] - 2026-12-09
 
 ### Added
