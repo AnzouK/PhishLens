@@ -54,7 +54,12 @@ backend share one version number.
   mail. `/health` lists the ones that are on.
 - `scripts/benchmark.py` warns when the server left links out of Safe
   Browsing during the run because of the budget per client; such a
-  server should run with `GSB_CLIENT_HOURLY=0`.
+  server should run with `GSB_CLIENT_HOURLY=0`. It also warns when Safe
+  Browsing gave no answer (daily quota spent, request failed). Both
+  counts come from the answers of the run itself.
+- `TORCH_NUM_THREADS` (0 by default: PyTorch's own choice) sets the
+  threads of one run of the text model. `docs/operations.md` explains
+  when a container needs it, with `OMP_NUM_THREADS`.
 
 ### Changed
 - An HTML email sent whole (`.eml`, Gmail's original) is parsed once
@@ -95,6 +100,20 @@ backend share one version number.
 - The website's form builds its results (counters, verdict, meters,
   tags, explanation words, errors) as page elements instead of HTML
   text, as the extension does. Nothing changes on screen.
+- The URL verdict cache keeps one database connection instead of
+  opening one per call, and reads and writes the links of a scan
+  together: a scan of 100 new links spends about 7 ms in the cache
+  instead of 270 ms on the test machine. The verdicts of one scan are
+  stored together or not at all.
+- Faster reading of an email: the host of a link is worked out once per
+  link, ASCII letters are counted without a Unicode lookup, the text of
+  a second HTML part is only read when needed, and the text model runs
+  in PyTorch's inference mode. No score changes.
+- PDF: the links of a file are listed one per site first, like those of
+  an email, so many links to one site cannot keep a link to another out
+  of the Safe Browsing check.
+- Releases: in the import check of the server image, a missing OpenCV
+  (QR codes) is a warning; OCR and PDF rendering still stop the release.
 
 ### Deprecated
 - `AGENTS_ALLOW_PICKLE`: loading the old pickle (joblib) agent files
@@ -115,7 +134,23 @@ backend share one version number.
 - When a client has spent its hourly Safe Browsing budget, the banner
   and the popup no longer show "links checked, none flagged" for links
   that Safe Browsing did not see. The answer says how many were left
-  out (`url_reputation.gsb_budget_skipped`).
+  out (`url_reputation.gsb_budget_skipped`). The same goes when the
+  daily Safe Browsing quota is spent or Safe Browsing does not answer
+  (`url_reputation.gsb_unanswered`).
+- `USPS <...@usps.gov>` was reported as an impersonation of USPS. The
+  Postal Service's own government domain is now known as its own.
+- Outlook: a draft is recognised even when blank or hidden text comes
+  before its "[Draft]" label, and a received message is no longer taken
+  for a draft because the subject starts with "[Draft]" or because
+  another message of the conversation is one.
+- PDF: the links of a page whose text cannot be read are still read.
+- The detection rules that are off by default: a brand name in the
+  sender's domain is matched one letter away from six letters only,
+  and never for names an ordinary word is that close to (`email`,
+  `stream`, `finance`, `postal`...); names with hyphens
+  (`credit-agricole-secure`) and French bait words are read; a relay's
+  "name@gmail.com via Google Docs" no longer starts with a short
+  brand; the country codes per brand were checked against real sites.
 - A subject padded with thousands of spaces before "Fwd:" (Outlook
   sends it untrimmed) no longer hides that the email is a forward.
 - The extension's background worker answered a message whose type was
