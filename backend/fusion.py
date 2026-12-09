@@ -9,7 +9,7 @@ docs/architecture.md.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from settings import (
@@ -28,6 +28,7 @@ from settings import (
     PATH_TRUSTED,
     REP_BLEND,
     URL_OVERRIDE_RULE_MIN,
+    USER_CONTENT_TEXT_MIN,
     W_META,
     W_TEXT,
     W_URL,
@@ -44,7 +45,34 @@ FORCING_SIGNS = (
     "links_elsewhere",
     # Only on PATH_INBOX_SOFT_CLOUD (INBOX_CLOUD_LINK_RULE, off by default).
     "cloud_file_link",
+    # Candidates of the second set, added to a path by with_candidates.
+    "high_abuse_tld",
+    "user_content_link",
+    "risky_attachment",
 )
+# Which paths each of those signs can force, when its setting is on.
+CANDIDATE_SIGNS: dict[str, tuple[str, frozenset[str]]] = {
+    "HIGH_ABUSE_TLD_RULE": ("high_abuse_tld", frozenset({"default"})),
+    "USER_CONTENT_LINK_RULE": ("user_content_link", frozenset({"default", "gmail_inbox_soft"})),
+    "RISKY_ATTACHMENT_NAME_RULE": (
+        "risky_attachment",
+        frozenset({"default", "gmail_inbox_soft"}),
+    ),
+}
+
+
+def with_candidates(path: TrustPath, on: list[str]) -> TrustPath:
+    """Return the path with the forcing signs of the settings in `on`.
+
+    With none of them on, or on a path they leave alone, the path of the
+    release is returned as it is.
+    """
+    extra = tuple(
+        sign
+        for name, (sign, paths) in CANDIDATE_SIGNS.items()
+        if name in on and path.name in paths and sign not in path.forcing
+    )
+    return replace(path, forcing=path.forcing + extra) if extra else path
 
 
 # Threat intelligence
@@ -177,6 +205,9 @@ def decide_email(
     text_override: float = HIGH_CONF_OVERRIDE,
     links_elsewhere: bool = False,
     cloud_file_link: bool = False,
+    high_abuse_tld: bool = False,
+    user_content_link: bool = False,
+    risky_attachment: str = "",
 ) -> Verdict:
     """Decide an email's verdict.
 
@@ -206,6 +237,18 @@ def decide_email(
         # A link to a public file host under wording that was read and
         # looks like phishing (INBOX_CLOUD_LINK_RULE).
         "cloud_file_link": cloud_file_link and text_used and p_text >= CRYPTO_LINK_TEXT_MIN,
+        # The three below are only listed by a path built by
+        # with_candidates, and their inputs are only set when their
+        # setting is on.
+        # A confident link score next to a cheap top-level domain. The
+        # trained link model alone must not decide (see above), and such
+        # a domain alone must not either: together they do.
+        "high_abuse_tld": high_abuse_tld and p_url >= HIGH_CONF_OVERRIDE,
+        "user_content_link": user_content_link and text_used and p_text >= USER_CONTENT_TEXT_MIN,
+        # "runs": an attached program, script, shortcut or disk image.
+        # "page": an attached web page, which needs the wording too.
+        "risky_attachment": risky_attachment == "runs"
+        or (risky_attachment == "page" and text_used and p_text >= CRYPTO_LINK_TEXT_MIN),
     }
     forced_by = tuple(sign for sign in path.forcing if signs[sign])
     high_conf = bool(forced_by)
