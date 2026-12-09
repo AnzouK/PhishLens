@@ -7,6 +7,8 @@ backend share one version number.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-09
+
 ### Added
 - Start without Hugging Face: two optional settings, `MODEL_CACHE_DIR`
   and `AGENTS_CACHE_DIR`, name folders (a read-only network mount, a
@@ -1218,7 +1220,8 @@ No change to detection behaviour or to the extension's features.
 backend URL selector, Hugging Face Hub model fallback, and hosting on
 Hugging Face Spaces then Render before the Oracle Cloud move.
 
-[Unreleased]: https://github.com/AnzouK/PhishLens/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/AnzouK/PhishLens/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/AnzouK/PhishLens/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/AnzouK/PhishLens/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/AnzouK/PhishLens/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/AnzouK/PhishLens/compare/v2.0.12...v2.1.0

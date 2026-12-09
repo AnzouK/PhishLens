@@ -328,10 +328,15 @@ link rule on the inbox path, to be measured first on the benchmark.
 Revisit this document when an endpoint, an input type or an extension
 permission is added, when the text model changes, or when the
 deployment runs more than one instance (PhishLens Cloud is capped at
-one Cloud Run instance). The last review was for 2.3.0, after an
-external audit of the `dmarc_verified` path and the new click tracking
-domains, and its follow-up (exclusive DMARC and Gmail inbox flags, DKIM
-failure, PhishTank matching on shared trackers, interface wording). For 2.1.0 it
+one Cloud Run instance). The last review was for 2.4.0, after an
+external audit of the optional model cache folders (`MODEL_CACHE_DIR`,
+`AGENTS_CACHE_DIR`) and its follow-up (symbolic links, empty or
+changing files, a model folder without weights, the retry through
+Hugging Face when a copy does not load). The review for 2.3.0 followed
+an external audit of the `dmarc_verified` path and the new click
+tracking domains, and its follow-up (exclusive DMARC and Gmail inbox
+flags, DKIM failure, PhishTank matching on shared trackers, interface
+wording). For 2.1.0 it
 started with an external audit of 2.0.12 and went through five rounds
 of follow-up on authentication parsing, impersonation, hidden content,
 link parsing, the Safe Browsing quota, the Outlook sender, HTML
