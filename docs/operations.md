@@ -186,6 +186,10 @@ and revision (the first 12 characters of the commit sha):
 /model-cache/agents/<owner>--<name>@<revision>/url_agent.skops, metadata_agent.skops
 ```
 
+`metadata_agent.skops` is only read when `METADATA_MODEL_ENABLED=1`.
+While it is off (the default), the header model is neither copied,
+downloaded nor loaded.
+
 To fill them, download the pinned revisions once on a machine that
 reaches Hugging Face (`snapshot_download(repo_id=..., revision=...,
 local_dir=...)`), and copy the files there. The `.cache` subfolder is not
@@ -248,9 +252,9 @@ instance's memory, exactly like the download it replaces.
 | `PHISHTANK_API_KEY` / `PHISHTANK_REFRESH_S` | empty / 6 h | Without a key PhishTank allows few downloads a day; the last good feed is kept on disk and reused at start |
 | `REPUTATION_CACHE_DB` | `~/.cache/phishlens/reputation.db` | URL verdicts, kept 24 h; put it in the data volume |
 | `CRYPTO_LINK_RULE` | `1` | Flag a DKIM-signed or DMARC-verified sender (`crypto_verified` and `dmarc_verified` paths) whose links all lead elsewhere and whose wording looks like phishing |
-| `METADATA_MODEL_ENABLED` | `0` | The trained header model; off because it flags most modern legitimate headers |
+| `METADATA_MODEL_ENABLED` | `0` | The trained header model; off because it flags most modern legitimate headers. While off, its file is not downloaded or loaded |
 | `MODEL_CACHE_DIR` / `AGENTS_CACHE_DIR` | empty | Folders to copy the text model and the agents from at startup instead of downloading them; see [Start without Hugging Face](#start-without-hugging-face) |
-| `AGENTS_ALLOW_PICKLE` | `0` | `1` also loads pickle (joblib) agents, which run code when loaded; only for an old local copy never converted to skops |
+| `AGENTS_ALLOW_PICKLE` | `0` | `1` also loads pickle (joblib) agents, which run code when loaded; only for an old local copy never converted to skops (`scripts/convert_agents_to_skops.py`) |
 | `RATE_LIMIT_ANALYSE` | `30/minute` | Per IP; also `RATE_LIMIT_ATTACHMENT`, `RATE_LIMIT_EXPLAIN`, `RATE_LIMIT_FEEDBACK` |
 | `RATE_LIMIT_DEFAULT` | `60/minute` | Per IP, for the routes without a limit of their own (`/`, `/reputation/stats`); `/health` is never limited |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Read by uvicorn: the reverse proxy's address, whose `X-Forwarded-For` gives the client's. If the access log (`docker logs phishlens`) shows one private address for every request (the proxy's), set it to that address's Docker network (`172.18.0.0/16`: the container's address can change at restart), or the rate limits apply to all users together |

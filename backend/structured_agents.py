@@ -23,7 +23,13 @@ from known_domains import SUSPICIOUS_TLDS
 from link_alignment import authority_of, browser_url, ip_host, on_cloud_file_host, well_known_link
 from link_alignment import link_host as _host
 from sender_trust import impersonated_brand, sender_domain
-from settings import AGENTS_ALLOW_PICKLE, AGENTS_CACHE_DIR, HF_AGENTS_REPO, HF_AGENTS_REVISION
+from settings import (
+    AGENTS_ALLOW_PICKLE,
+    AGENTS_CACHE_DIR,
+    HF_AGENTS_REPO,
+    HF_AGENTS_REVISION,
+    METADATA_MODEL_ENABLED,
+)
 
 logger = logging.getLogger("phishlens.structured_agents")
 
@@ -106,7 +112,7 @@ def _resolve_agent_file(stem: str, env_var: str) -> Path | None:
         if path:
             logger.warning(
                 "Loading %s with pickle (AGENTS_ALLOW_PICKLE=1): convert it to "
-                "%s.skops with convert_agents_to_skops.py.",
+                "%s.skops with scripts/convert_agents_to_skops.py.",
                 path.name,
                 stem,
             )
@@ -318,7 +324,14 @@ def load() -> None:
 
         _FEATURE_EXTRACT = FeatureExtractor()
         _URL_AGENT = _init_agent("url_agent", "URL_AGENT_PATH", RandomForestAgent)
-        _METADATA_AGENT = _init_agent("metadata_agent", "METADATA_AGENT_PATH", RandomForestAgent)
+        # The metadata forest is only used when METADATA_MODEL_ENABLED is
+        # set (off by default): otherwise it is not downloaded, copied or
+        # kept in memory.
+        _METADATA_AGENT = (
+            _init_agent("metadata_agent", "METADATA_AGENT_PATH", RandomForestAgent)
+            if METADATA_MODEL_ENABLED
+            else None
+        )
         if not _URL_AGENT and not _METADATA_AGENT:
             logger.info("No trained agents loaded: rule-based fallbacks only.")
     except Exception as e:

@@ -35,8 +35,27 @@ def test_local_skops_files_are_loaded(tmp_path, monkeypatch, no_hub):
     _write_agent(tmp_path / "meta.skops")
     monkeypatch.setenv("URL_AGENT_PATH", str(tmp_path / "url.skops"))
     monkeypatch.setenv("METADATA_AGENT_PATH", str(tmp_path / "meta.skops"))
+    monkeypatch.setattr(sa, "METADATA_MODEL_ENABLED", True)
     sa.load()
     assert sa.url_model_ready() and sa.metadata_model_ready()
+
+
+def test_metadata_agent_is_not_loaded_when_switched_off(tmp_path, monkeypatch, no_hub):
+    # not read from a local path, not copied from the cache, not downloaded
+    _write_agent(tmp_path / "url.skops")
+    _write_agent(tmp_path / "meta.skops")
+    monkeypatch.setenv("URL_AGENT_PATH", str(tmp_path / "url.skops"))
+    monkeypatch.setenv("METADATA_AGENT_PATH", str(tmp_path / "meta.skops"))
+    monkeypatch.setattr(sa, "METADATA_MODEL_ENABLED", False)
+    asked = []
+    resolve = sa._resolve_agent_file
+    monkeypatch.setattr(
+        sa, "_resolve_agent_file", lambda stem, env: asked.append(stem) or resolve(stem, env)
+    )
+    sa.load()
+    assert asked == ["url_agent"]
+    assert sa.url_model_ready() and not sa.metadata_model_ready()
+    assert sa._METADATA_AGENT is None
 
 
 def test_agents_load_from_the_cache_without_the_hub(tmp_path, monkeypatch, no_hub):
@@ -52,6 +71,7 @@ def test_agents_load_from_the_cache_without_the_hub(tmp_path, monkeypatch, no_hu
     monkeypatch.delenv("URL_AGENT_PATH", raising=False)
     monkeypatch.delenv("METADATA_AGENT_PATH", raising=False)
     monkeypatch.setattr(sa, "_FROM_CACHE", set())
+    monkeypatch.setattr(sa, "METADATA_MODEL_ENABLED", True)
     sa.load()
     assert sa.url_model_ready() and sa.metadata_model_ready() and not sa._FROM_CACHE
     local = tmp_path / "agents" / "owner--agents@0123456789ab"

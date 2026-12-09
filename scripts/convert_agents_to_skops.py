@@ -2,14 +2,20 @@
 One-time conversion of the Random Forest agents from joblib (pickle) to
 skops, with an optional upload to the Hugging Face model repo.
 
-Run it where the joblib files already load, i.e. inside the running
-backend container (same scikit-learn version as production):
+Run it where the joblib files already load, with the scikit-learn
+version of production. From a checkout that has the backend's
+requirements installed:
 
-    docker exec -it phishlens python convert_agents_to_skops.py            # convert + verify
-    docker exec -it phishlens python convert_agents_to_skops.py --upload   # ...and publish
+    python scripts/convert_agents_to_skops.py --folder backend/agents            # convert + verify
+    python scripts/convert_agents_to_skops.py --folder backend/agents --upload   # ...and publish
 
-The joblib files are read from ./agents (where the backend downloads
-them). Unpickling them here is fine: they are the files the backend
+or inside the running backend container, which does not ship this tool:
+
+    docker cp scripts/convert_agents_to_skops.py phishlens:/tmp/
+    docker exec -it -e PYTHONPATH=/app phishlens python /tmp/convert_agents_to_skops.py
+
+The joblib files are read from --folder, ./agents by default (where the
+backend downloads them). Unpickling them here is fine: they are the files the backend
 already trusts today. The script then checks that the skops copy gives
 exactly the same probabilities as the original on 200 random inputs
 before writing or uploading anything.
@@ -31,7 +37,8 @@ import joblib
 import numpy as np
 import pandas as pd
 
-import agent_io
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+import agent_io  # noqa: E402
 
 AGENTS = ("url_agent", "metadata_agent")
 REPO = os.environ.get("HF_AGENTS_REPO", "AnzouKiona/phishlens-agents")

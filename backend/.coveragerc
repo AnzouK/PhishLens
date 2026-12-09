@@ -1,8 +1,7 @@
 [run]
-# Measure the runtime code only (the one-time conversion script is a tool).
+# Measure the runtime code only.
 omit =
     tests/*
-    convert_agents_to_skops.py
 
 [report]
 # CI fails below this (83.8% when it was set, October 2026).

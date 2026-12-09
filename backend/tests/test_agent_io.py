@@ -77,3 +77,25 @@ def test_missing_keys_refused(tmp_path):
     sio.dump({"hello": "world"}, str(path))
     with pytest.raises(agent_io.UntrustedModelError):
         agent_io.load_skops_state(path)
+
+
+def test_conversion_script_writes_a_skops_copy_with_the_same_predictions(tmp_path, capsys):
+    # scripts/convert_agents_to_skops.py: joblib (pickle) in, skops out
+    joblib = pytest.importorskip("joblib")
+    pytest.importorskip("pandas")
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "convert_agents_to_skops.py"
+    spec = importlib.util.spec_from_file_location("convert_agents_to_skops", script)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+
+    state, X = trained_state()
+    joblib.dump(state, tmp_path / "url_agent.joblib")
+    written = tool.convert(tmp_path)
+    assert written == [tmp_path / "url_agent.skops"]
+    assert "skip metadata_agent" in capsys.readouterr().out
+    loaded = agent_io.load_skops_state(written[0])
+    before = state["model"].predict_proba(state["scaler"].transform(X))
+    assert np.allclose(before, loaded["model"].predict_proba(loaded["scaler"].transform(X)))
