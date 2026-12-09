@@ -842,7 +842,7 @@ class TestShowOriginal:
         assert r.json()["text_agent_used"] is False
 
 
-class TestV115Scoring:
+class TestLinkScoringAndSenderPaths:
     def test_hidden_links_get_rules_not_the_trained_model(self, monkeypatch):
         class RF:
             def get_prediction_with_confidence(self, feats):
