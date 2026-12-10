@@ -89,3 +89,21 @@ def test_stats_and_purge_drop_expired_entries(monkeypatch):
     now[0] += 31
     cache.purge_expired()
     assert len(cache._data) == 0
+
+
+def test_hints_the_server_does_not_read_stay_out_of_the_key():
+    base = {"raw_text": "hello", "client_context": {"origin": "gmail", "link_texts": None}}
+    hinted = {
+        "raw_text": "hello",
+        "client_context": {
+            "origin": "gmail",
+            "link_texts": [{"text": "a.example", "url": "https://b.example/"}],
+        },
+    }
+    assert rc.make_key("analyse", base) != rc.make_key("analyse", hinted)
+    unread = frozenset({"link_texts"})
+    assert rc.make_key("analyse", base, unread) == rc.make_key("analyse", hinted, unread)
+    # Only inside client_context, and the payload is left as it was.
+    top = {"link_texts": 1, "client_context": {}}
+    assert rc.make_key("analyse", top, unread) != rc.make_key("analyse", {"client_context": {}})
+    assert "link_texts" in hinted["client_context"]

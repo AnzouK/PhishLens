@@ -224,6 +224,41 @@ def test_the_new_hints_of_the_page_are_bounded_and_optional():
     assert "link_texts" not in eb._sent(eb.ClientContext(origin="gmail"))
 
 
+def test_a_hint_enters_the_cache_key_only_when_its_rule_is_on(client, scores, on):
+    """An extension that sends the two hints and one that does not share
+    the cached answer of an email while no rule reads them."""
+    plain = {
+        "raw_text": WORDS,
+        "sender_email": "a@b.example",
+        "client_context": {"origin": "gmail"},
+    }
+    hints = {
+        "link_texts": [{"text": "www.paypal.com", "url": "https://evil.example/x"}],
+        "attachment_exts": ["pdf.exe"],
+    }
+    hinted = {**plain, "client_context": {**plain["client_context"], **hints}}
+
+    def cached(scan) -> bool:
+        return client.post("/analyse", json=scan).json()["cached"]
+
+    scores(text=0.05)
+    assert eb._unread_hints() == {"link_texts", "attachment_exts"}
+    assert not cached(plain) and cached(hinted) and cached(plain)
+    # One rule on: its hint decides, so it is part of the key; the other
+    # hint is still left out.
+    on("DECEPTIVE_LINK_TEXT_RULE")
+    eb._RESULT_CACHE.clear()
+    assert eb._unread_hints() == {"attachment_exts"}
+    assert not cached(plain)
+    with_text = {**plain, "client_context": {**plain["client_context"], **hints}}
+    del with_text["client_context"]["attachment_exts"]
+    assert not cached(with_text) and cached(hinted)
+    on("RISKY_ATTACHMENT_NAME_RULE")
+    eb._RESULT_CACHE.clear()
+    assert eb._unread_hints() == frozenset()
+    assert not cached(with_text) and not cached(hinted) and cached(hinted)
+
+
 # HIGH_ABUSE_TLD_RULE
 # What the rule decides on real mail, with the real link agent, is in
 # test_link_rules_real_pipeline.py. Here: the paths and the pure parts.

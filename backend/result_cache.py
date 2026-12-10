@@ -33,12 +33,18 @@ from typing import Any
 _IGNORED_CONTEXT_KEYS = {"auto_scan"}
 
 
-def make_key(namespace: str, payload: Any) -> str:
-    """Stable hash of a JSON-able payload."""
+def make_key(namespace: str, payload: Any, unread: frozenset[str] = frozenset()) -> str:
+    """Stable hash of a JSON-able payload.
+
+    `unread` names more client_context keys to leave out: hints the
+    server does not read with its current settings, which cannot change
+    the answer.
+    """
     if isinstance(payload, dict) and isinstance(payload.get("client_context"), dict):
+        ignored = _IGNORED_CONTEXT_KEYS | unread
         payload = dict(payload)
         payload["client_context"] = {
-            k: v for k, v in payload["client_context"].items() if k not in _IGNORED_CONTEXT_KEYS
+            k: v for k, v in payload["client_context"].items() if k not in ignored
         }
     blob = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
     return namespace + ":" + hashlib.sha256(blob.encode("utf-8")).hexdigest()

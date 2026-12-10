@@ -739,6 +739,21 @@ _REQUEST_RULES = (
 )
 
 
+# The hints of the page that only one candidate rule reads.
+_HINT_RULES = {
+    "link_texts": "DECEPTIVE_LINK_TEXT_RULE",
+    "attachment_exts": "RISKY_ATTACHMENT_NAME_RULE",
+}
+
+
+def _unread_hints() -> frozenset[str]:
+    """The hints no rule reads with the current settings. They stay out
+    of the cache key: an extension that sends them and one that does not
+    share the entry of the same email. With the rule on, the hint is
+    part of the key, since it can change the verdict."""
+    return frozenset(hint for hint, rule in _HINT_RULES.items() if not getattr(settings, rule))
+
+
 def _candidate_rules_on() -> bool:
     return any(getattr(settings, name) for name in _REQUEST_RULES)
 
@@ -1188,7 +1203,7 @@ def _candidates(
 @_rate_limited(RATE_LIMIT_ANALYSE)
 async def analyse(request: Request, req: AnalyseRequest):
     started = time.monotonic()
-    cache_key = make_key("analyse", req.model_dump())
+    cache_key = make_key("analyse", req.model_dump(), _unread_hints())
     cached = _RESULT_CACHE.get(cache_key)
     if cached is not None:
         _count_verdict(
