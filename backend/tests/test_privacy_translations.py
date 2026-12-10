@@ -3,9 +3,11 @@
 CONTRIBUTING.md asks for the same change in site-src/legal/<lang>/ when
 PRIVACY.md changes. A line added in English only went out once; this
 fails when the date, the shape of the page or the line about attachment
-names differ.
+names differ, and when the pages of the website (site/, built by
+scripts/build_site.py and committed) were not rebuilt after such a change.
 """
 
+import html
 import re
 from pathlib import Path
 
@@ -68,6 +70,40 @@ def test_the_line_about_attachment_names_is_in_every_language(lang):
     points = re.findall(r"^- .*(?:\n  .*)*", text(lang), flags=re.MULTILINE)
     about = [p for p in points if "`pdf.exe`" in p]
     assert len(about) == 1 and "Gmail" in about[0] and "`pdf`" in about[0]
+
+
+def page(lang: str) -> str:
+    """The privacy page of the website in one language, as committed."""
+    path = ROOT / "site" / ("privacy.html" if lang == "en" else f"{lang}/privacy.html")
+    return html.unescape(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("lang", ("en", *LANGS))
+def test_the_built_page_has_the_date_of_its_source(lang):
+    line = text(lang).splitlines()[2].strip().strip("*_")
+    assert str(updated(lang)[0]) in line
+    assert f"<p>{line}</p>" in page(lang), (
+        f"the privacy page of the site ({lang}) is not dated like its source: "
+        "run python3 scripts/build_site.py"
+    )
+
+
+@pytest.mark.parametrize("lang", ("en", *LANGS))
+def test_the_built_page_has_the_line_about_attachment_names(lang):
+    items = re.findall(r"<li>.*?</li>", page(lang), flags=re.DOTALL)
+    about = [i for i in items if "<code>pdf.exe</code>" in i]
+    assert len(about) == 1, f"site ({lang}): run python3 scripts/build_site.py"
+    assert "Gmail" in about[0] and "<code>pdf</code>" in about[0]
+    # Word for word the point of the source, markup aside.
+    points = re.findall(r"^- .*(?:\n  .*)*", text(lang), flags=re.MULTILINE)
+    source = next(p for p in points if "`pdf.exe`" in p)
+    plain = " ".join(source[2:].replace("`", "").replace("**", "").split())
+    assert " ".join(re.sub(r"<[^>]+>", "", about[0]).split()) == plain
+
+
+def test_every_language_has_its_built_privacy_page():
+    built = sorted(p.parent.name for p in (ROOT / "site").glob("*/privacy.html"))
+    assert built == sorted(LANGS) and (ROOT / "site" / "privacy.html").is_file()
 
 
 def test_a_translation_left_behind_would_be_seen(monkeypatch, tmp_path):
