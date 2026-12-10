@@ -21,7 +21,6 @@ from auth_headers import SHARED_SUFFIXES, org_domain, sender_domain, sender_doma
 from known_domains import (
     BRAND_HOME_CCTLDS,
     BRANDS,
-    EXTRA_BRAND_DOMAINS,
     EXTRA_BRANDS,
     WELL_KNOWN,
 )
@@ -161,29 +160,33 @@ def _brand_owns(brand_domains: frozenset[str], domain: str, brand: str | None = 
 # left out ("ups" and "caf" are parts of too many words), and so are the
 # short labels that are ordinary words ("live", "office", "meta") and the
 # names in several words glued together ("firstbank" is also other banks).
+# A long label that is an ordinary word is left out too (_DISPLAY_ONLY).
+_DISPLAY_ONLY = frozenset(
+    [
+        # "sterling bank" sends from sterling.ng, but sterling-capital,
+        # sterling-silver and a town called Stirling are not the bank:
+        # that brand is matched by its display name only.
+        "sterling",
+    ]
+)
+
+
 def _names_in_domains(brands: dict[str, frozenset[str]]) -> dict[str, frozenset[str]]:
     return {
         brand: frozenset(
             n
             for n in {brand, *(d for d in domains if "." not in d and len(d) >= 8)}
-            if len(n) >= 4 and n.replace("-", "").isalnum()
+            if len(n) >= 4 and n.replace("-", "").isalnum() and n not in _DISPLAY_ONLY
         )
         for brand, domains in brands.items()
     }
 
 
 _DOMAIN_NAMES: dict[str, frozenset[str]] = _names_in_domains(BRANDS)
-# BRANDS with the tables of the EXTRA_BRANDS setting: the labels of
-# EXTRA_BRAND_DOMAINS added to their brand, then the new names. Built
-# once; _brands() picks the table for each check, so the setting can be
+# BRANDS with the names of the EXTRA_BRANDS setting after it. Built once;
+# _brands() picks the table for each check, so the setting can be
 # switched in a test and the table of the release is never touched.
-_MORE_BRANDS: dict[str, frozenset[str]] = {
-    **{
-        brand: domains | EXTRA_BRAND_DOMAINS.get(brand, frozenset())
-        for brand, domains in BRANDS.items()
-    },
-    **EXTRA_BRANDS,
-}
+_MORE_BRANDS: dict[str, frozenset[str]] = {**BRANDS, **EXTRA_BRANDS}
 _MORE_DOMAIN_NAMES = _names_in_domains(_MORE_BRANDS)
 
 
@@ -242,33 +245,72 @@ _DIGIT_LETTERS = (str.maketrans("013457", "oleast"), str.maketrans("013457", "oi
 # "stream" (steam), "engine" (engie), "apply" (apple), "adore" (adobe),
 # "epost" (bpost), "amelie" (ameli).
 _MISSPELT_MIN = 6
-# Longer names that still have an ordinary word, a surname or a likely
-# company name one letter away. These are matched exactly, glued to a
-# bait word or written with digits, never one edit away.
+# Longer names that still have an ordinary word, a surname, a place or a
+# likely company name one letter away. These are matched exactly, glued to
+# bait words or written with digits, never one edit away.
 _NEVER_MISSPELT = frozenset(
     [
+        "airtel",  # artel, airtek
         "amazon",  # amazone, amazons
         "binance",  # finance
+        "ca-paris",  # camparis
         "consensys",  # consensus
         "correos",  # correo, correios
+        "doctolib",  # doctolab
         "google",  # goggle
         "icloud",  # cloud
         "impots",  # impot, impost
         "itunes",  # tunes
         "leclerc",  # leclercq
+        "outlook",  # outlooks
+        "palmpay",  # palmbay (Palm Bay, Florida)
         "paystack",  # haystack
         "postnl",  # postal
+        "revolut",  # revolt, revolute
+        "royalmail",  # royalmall
+        "steamcommunity",  # teamcommunity
+        "steampowered",  # teampowered
+        "valvesoftware",  # valuesoftware
         "vinted",  # minted, tinted, vented
         "wetransfer",  # etransfer
         "youtube",  # youtuber
         # A few letters and "bank", "group" or "holdings": other
-        # companies are called nearly the same (tbank, usagroup).
+        # companies are called nearly the same (tbank, usagroup,
+        # zenitbank, stirlingbank).
+        "boursobank",
         "dpdgroup",
         "fbnholdings",
         "gtbank",
+        "kudabank",
+        "standardbank",
+        "sterlingbank",
         "ubagroup",
+        "wemabank",
+        "zenithbank",
     ]
 )
+# Names that are also an ordinary word, a place or a common surname. In a
+# domain they only count next to bait words ("apple-id", "outlook-login",
+# "amazonsecure") or written with digits ("amaz0n"): apple-orchard,
+# steam-cleaning, market-outlook, correos.cl and a lawyer called Leclerc
+# are not impostors. The display name still matches them as before.
+_ORDINARY_NAMES = frozenset(
+    [
+        "adobe",  # the building material
+        "amazon",  # the river and the region
+        "apple",
+        "correos",  # "mail" in Spanish: the posts of Chile, Mexico, Costa Rica
+        "firs",  # the trees
+        "impots",  # "taxes" in French
+        "leclerc",  # a common surname
+        "outlook",
+        "steam",
+        "zoom",
+    ]
+)
+# How many bait words may stand around a name ("secure-login", not a
+# whole sentence).
+_MAX_BAIT_WORDS = 3
 
 
 def _one_edit_apart(a: str, b: str) -> bool:
@@ -288,25 +330,63 @@ def _one_edit_apart(a: str, b: str) -> bool:
     return a[i:] == b[i + 1 :]  # one letter added
 
 
+def _bait_words(text: str, most: int = _MAX_BAIT_WORDS) -> int:
+    """How many bait words `text` is made of, glued in a row: 2 for
+    "securelogin", 0 for "" and -1 when it is anything else or more than
+    `most` words."""
+    if not text:
+        return 0
+    if most <= 0:
+        return -1
+    best = -1
+    for word in _BAIT_WORDS:
+        if text.startswith(word):
+            rest = _bait_words(text[len(word) :], most - 1)
+            if rest >= 0 and (best < 0 or rest + 1 < best):
+                best = rest + 1
+    return best
+
+
+def _between_bait_words(joined: str, glued: str) -> bool:
+    """Return True when `joined` is the name with one to _MAX_BAIT_WORDS
+    bait words before it, after it or both ("securepaypallogin")."""
+    start = joined.find(glued)
+    while start >= 0:
+        before = _bait_words(joined[:start])
+        after = _bait_words(joined[start + len(glued) :]) if before >= 0 else -1
+        if after >= 0 and 1 <= before + after <= _MAX_BAIT_WORDS:
+            return True
+        start = joined.find(glued, start + 1)
+    return False
+
+
 def _label_shows(label: str, name: str) -> bool:
     """Return True when the label is the brand name or has it as a whole
-    part ("paypal", "paypal-secure", "pay-pal" for "paypal")."""
-    return name in re.split(r"[^a-z0-9]+", label) or label.replace("-", "") == name.replace("-", "")
+    part ("paypal", "paypal-secure", "pay-pal" for "paypal"). A name that
+    is an ordinary word needs bait words as its other parts
+    (_ORDINARY_NAMES)."""
+    parts = re.split(r"[^a-z0-9]+", label)
+    if name in _ORDINARY_NAMES:
+        others = [p for p in parts if p and p != name]
+        return (
+            name in parts
+            and 1 <= len(others) <= _MAX_BAIT_WORDS
+            and all(p in _BAIT_WORDS for p in others)
+        )
+    return name in parts or label.replace("-", "") == name.replace("-", "")
 
 
 def _label_resembles(label: str, name: str) -> bool:
     """Return True when the label reads like the brand name without being
-    it: the name glued to a bait word, written with digits, or one edit
+    it: the name glued to bait words, written with digits, or one edit
     away (see _MISSPELT_MIN). Names under five letters are too short for
     any of that."""
     if len(name) < 5:
         return False
     # Hyphens are dropped on both sides, or "credit-agricole-secure"
-    # would never start with "credit-agricole".
-    joined, glued = label.replace("-", ""), name.replace("-", "")
-    if joined.startswith(glued) and joined[len(glued) :] in _BAIT_WORDS:
-        return True
-    if joined.endswith(glued) and joined[: -len(glued)] in _BAIT_WORDS:
+    # would never start with "credit-agricole". Several bait words in a
+    # row count ("credit-agricole-secure-login").
+    if _between_bait_words(label.replace("-", ""), name.replace("-", "")):
         return True
     misspelt = len(name) >= _MISSPELT_MIN and name not in _NEVER_MISSPELT
     for token in re.split(r"[^a-z0-9]+", label):
@@ -323,7 +403,9 @@ def brand_in_domain(domain: str) -> str | None:
     "paypal-secure.example", "paypalsecure.example" and "paypa1.example"
     give "paypal"; a name of six letters or more also matches one edit
     away ("paypall", "micorsoft") unless an ordinary word is that close
-    (_NEVER_MISSPELT). Only the organisational label is read,
+    (_NEVER_MISSPELT), and a name that is itself an ordinary word only
+    counts next to bait words (_ORDINARY_NAMES). Only the organisational
+    label is read,
     never a subdomain. A domain that belongs to any brand, a WELL_KNOWN or
     allowlisted one, and those of IMPERSONATION_DOMAIN_ALLOW are left
     alone. Used when IMPERSONATION_DOMAIN_RULE is on.

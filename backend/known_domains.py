@@ -111,9 +111,12 @@ BRANDS: dict[str, frozenset[str]] = {
         "bpost": "bpost",
         "royal mail": "royalmail",
         # Nigeria
-        "gtbank": "gtbank gtco",
+        # The United Kingdom subsidiaries of the two banks below have a
+        # domain of their own, written out like usps.gov: only that
+        # domain is theirs, not the label on any other ending.
+        "gtbank": "gtbank gtco gtbankuk.com",
         "stanbic": "stanbicibtc stanbicibtcbank stanbic standardbank",
-        "zenith bank": "zenithbank",
+        "zenith bank": "zenithbank zenith-bank.co.uk",
         "access bank": "accessbankplc",
         "first bank": "firstbanknigeria fbnholdings",
         "uba": "ubagroup",
@@ -236,7 +239,7 @@ URL_SHORTENERS = frozenset(
 # A code too many only costs the strict rule a little; a missing one
 # turns a real branch into an impostor. So a bank with a subsidiary in
 # the United Kingdom keeps "uk" even when that subsidiary is known under
-# another name (gtbankuk.com, zenith-bank.co.uk).
+# another name (gtbankuk.com, zenith-bank.co.uk, listed in BRANDS).
 # Checked in December 2026: credit-agricole.it and .de, mondialrelay.be,
 # chronopost.pt, e-leclerc.es, E.Leclerc shops in Spain and Portugal.
 BRAND_HOME_CCTLDS: dict[str, frozenset[str]] = {
@@ -246,7 +249,7 @@ BRAND_HOME_CCTLDS: dict[str, frozenset[str]] = {
         "chronopost": "fr pt",
         "colissimo": "fr",
         "la poste": "fr",
-        "mondial relay": "fr be nl es pt",
+        "mondial relay": "fr be lu nl es pt",
         "ameli": "fr",
         "assurance maladie": "fr",
         "caf": "fr",
@@ -382,16 +385,20 @@ FREE_MAIL_DOMAINS = frozenset(
 # BRANDS because BRANDS feeds a rule that is always on: a name added
 # there changes verdicts the day it is released. Same format as BRANDS.
 # Sending domains checked in December 2026 against the organisation's own
-# pages where one exists (SNCF Connect's fraud page, Revolut's security
-# blog, cic.fr, lcl.fr, sterling.ng) and against press and directories
-# otherwise. Left out: Wise and Fidelity (ordinary words, and Fidelity
-# Bank's sending domain could not be confirmed).
+# pages where one exists (SNCF Connect's fraud page, the legal pages of
+# sncf-voyageurs.com and ouigo.com, IANA for the .sncf ending, Revolut's
+# security blog, cic.fr, lcl.fr, sterling.ng) and against press and
+# directories otherwise. Left out: Wise and Fidelity (ordinary words, and
+# Fidelity Bank's sending domain could not be confirmed), and for CIC the
+# domains of its group (creditmutuel, cmcic): cic.fr only names cic.fr
+# addresses, and nothing public says CIC writes to customers from the
+# others.
 EXTRA_BRANDS: dict[str, frozenset[str]] = {
     name: frozenset(labels.split())
     for name, labels in {
         "urssaf": "urssaf acoss",
         "doctolib": "doctolib",
-        "sncf": "sncf sncfconnect sncf-connect connect.sncf",
+        "sncf": "sncf sncfconnect sncf-connect connect.sncf sncf-voyageurs ouigo oui.sncf",
         "cic": "cic",
         "lcl": "lcl",
         "revolut": "revolut",
@@ -399,11 +406,4 @@ EXTRA_BRANDS: dict[str, frozenset[str]] = {
         "wema bank": "wemabank",
         "sterling bank": "sterling sterlingbank",
     }.items()
-}
-# Labels a brand of BRANDS also sends from, read with EXTRA_BRANDS: the
-# United Kingdom subsidiaries that do not use the parent's label. Without
-# them "GTBank <x@gtbankuk.com>" is an impostor for the rule that is on.
-EXTRA_BRAND_DOMAINS: dict[str, frozenset[str]] = {
-    "gtbank": frozenset({"gtbankuk"}),
-    "zenith bank": frozenset({"zenith-bank"}),
 }

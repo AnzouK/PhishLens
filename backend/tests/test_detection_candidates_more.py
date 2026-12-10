@@ -199,8 +199,6 @@ def test_off_the_paths_and_the_brand_table_are_those_of_the_release():
     assert st._brands() is known_domains.BRANDS
     assert st._domain_names() is st._DOMAIN_NAMES
     assert not set(known_domains.EXTRA_BRANDS) & set(known_domains.BRANDS)
-    for brand, labels in known_domains.EXTRA_BRAND_DOMAINS.items():
-        assert not labels & known_domains.BRANDS[brand]
 
 
 def test_health_lists_the_new_candidates_that_are_on(client, on):
@@ -373,7 +371,7 @@ def test_brand_in_link_leaves_the_brands_known_sites_and_click_tracking_alone():
         "https://192.0.2.7/paypal",
         "https://steam-cleaning.example.invalid.",
     ):
-        assert cr.brand_in_links([url]) in (None, "steam"), url
+        assert cr.brand_in_links([url]) is None, url
     assert cr.brand_in_links(["https://paypal.sendgrid.net/ls/click"]) is None
     assert cr.brand_in_links([]) is None
 
@@ -859,6 +857,9 @@ EXTRA_OWN = [
     "SNCF Connect <x@mail.sncfconnect.com>",
     "SNCF <x@info.sncf.com>",
     "SNCF Connect <x@connect.sncf>",
+    "SNCF Voyageurs <x@info.sncf-voyageurs.com>",
+    "SNCF <x@oui.sncf>",
+    "OUIGO by SNCF <ne-pas-repondre@pasngr.ouigo.com>",
     "CIC <x@cic.fr>",
     "LCL <x@securite.lcl.fr>",
     "Revolut <no-reply@revolut.com>",
@@ -900,21 +901,75 @@ def test_extra_brands_leave_ordinary_words_and_the_first_table_alone(on):
     assert list(st._brands())[: len(known_domains.BRANDS)] == list(known_domains.BRANDS)
 
 
-UK_SUBSIDIARIES = ["GTBank <info@gtbankuk.com>", "Zenith Bank <info@zenith-bank.co.uk>"]
+UK_SUBSIDIARIES = ["GTBank <info@gtbankuk.com>", "Zenith Bank <info@mail.zenith-bank.co.uk>"]
 
 
 @pytest.mark.parametrize("header", UK_SUBSIDIARIES)
-def test_uk_subsidiaries_are_impostors_for_the_rule_of_the_release(header):
-    """The open point this setting answers: these are real, and flagged."""
-    assert st.impersonated_brand(header) in ("gtbank", "zenith bank")
-
-
-@pytest.mark.parametrize("header", UK_SUBSIDIARIES)
-def test_extra_brands_on_the_uk_subsidiaries_belong_to_their_bank(header, on):
-    on("EXTRA_BRANDS")
+def test_uk_subsidiaries_belong_to_their_bank_whatever_the_settings(header, on, monkeypatch):
+    """Two false alarms of the rule that is always on, like usps.gov:
+    the banks' own United Kingdom domains are in BRANDS."""
     assert st.impersonated_brand(header) is None
-    assert st.impersonated_brand("GTBank <info@gtbankuk.example>") == "gtbank"
-    assert st.impersonated_brand("Zenith Bank <info@zenith-bank.example>") == "zenith bank"
+    on("EXTRA_BRANDS")
+    monkeypatch.setattr(settings, "BRAND_CCTLD_STRICT", True)
+    assert st.impersonated_brand(header) is None
+
+
+def test_uk_subsidiaries_own_one_domain_each_not_a_label(on):
+    """Written out as whole domains, they open nothing: the label on any
+    other ending is still an impostor, and it is not a name the domain
+    rules look for one letter away."""
+    for extra in (False, True):
+        on("EXTRA_BRANDS", extra)
+        assert st.impersonated_brand("GTBank <info@gtbankuk.example>") == "gtbank"
+        assert st.impersonated_brand("GTBank <info@gtbankuk.net>") == "gtbank"
+        assert st.impersonated_brand("GTBank <info@gtbankuk.com.evil.example>") == "gtbank"
+        assert st.impersonated_brand("Zenith Bank <info@zenith-bank.example>") == "zenith bank"
+        assert st.impersonated_brand("Zenith Bank <info@zenith-bank.com>") == "zenith bank"
+        names = {n for group in st._domain_names().values() for n in group}
+        assert "gtbankuk" not in names and "zenith-bank" not in names
+        assert st.brand_in_domain("gtbankuk.example") is None
+        assert st.brand_in_domain("gtbanuk.example") is None
+    assert "gtbankuk.com" in known_domains.BRANDS["gtbank"]
+    assert "zenith-bank.co.uk" in known_domains.BRANDS["zenith bank"]
+    assert not hasattr(known_domains, "EXTRA_BRAND_DOMAINS")
+
+
+def test_sterling_is_a_display_name_only(on):
+    on("EXTRA_BRANDS")
+    names = {n for group in st._domain_names().values() for n in group}
+    assert "sterling" not in names and "sterlingbank" in names
+    for domain in (
+        "sterling-capital.example",
+        "sterling-silver.example",
+        "sterling-secure.example",
+        "stirling.example",
+        "stirling-council.example",
+        "stirlingbank.example",
+    ):
+        assert st.brand_in_domain(domain) is None, domain
+    assert st.brand_in_domain("sterlingbank-login.example") == "sterling bank"
+    assert st.impersonated_brand("Sterling Bank <x@sterling-capital.example>") == "sterling bank"
+    assert st.impersonated_brand("Sterling Bank <customercare@sterling.ng>") is None
+
+
+def test_extra_brands_on_artel_and_revolt_are_not_airtel_and_revolut(on):
+    for extra in (False, True):
+        on("EXTRA_BRANDS", extra)
+        for domain in (
+            "artel.example",
+            "artel-group.example",
+            "revolt.example",
+            "revolute.example",
+        ):
+            assert st.brand_in_domain(domain) is None, (domain, extra)
+    assert st.brand_in_domain("revolut-secure.example") == "revolut"
+    assert st.brand_in_domain("airtel-login.example") == "airtel"
+
+
+def test_mondial_relay_has_its_name_in_luxembourg(monkeypatch):
+    monkeypatch.setattr(settings, "BRAND_CCTLD_STRICT", True)
+    assert st.impersonated_brand("Mondial Relay <info@mondialrelay.lu>") is None
+    assert st.impersonated_brand("Mondial Relay <info@mondialrelay.de>") == "mondial relay"
 
 
 def test_extra_brands_decide_the_verdict_only_when_on(client, on):
@@ -936,6 +991,8 @@ def test_extra_brands_also_feed_the_rules_that_read_a_domain(on):
     assert cr.shown_domain("Sign in at revolut.com") == ""
     on("EXTRA_BRANDS")
     assert st.brand_in_domain("doctolib-rdv.example") == "doctolib"
+    assert st.brand_in_domain("sncf-voyageurs-remboursement.example") == "sncf"
+    assert st.brand_in_domain("ouigo-billets.example") is None  # five letters, not a name
     assert st.brand_in_domain("doctolib.fr") is None
     assert cr.shown_domain("Sign in at revolut.com") == "revolut.com"
 

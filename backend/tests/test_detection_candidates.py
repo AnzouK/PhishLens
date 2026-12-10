@@ -180,17 +180,100 @@ def test_brand_owned_and_unrelated_domains_are_left_alone(domain):
     assert st.brand_in_domain(domain) is None
 
 
-def test_known_risk_an_ordinary_word_that_is_a_brand():
-    """Why the rule is off until measured: these are not impostors."""
-    assert st.brand_in_domain("steam-cleaning.example") == "steam"
-    assert st.brand_in_domain("apple-orchard.example") == "apple"
-    # A real company one letter from a long name: PayPay, next to PayPal.
+def test_known_risk_a_real_company_one_letter_from_a_long_name():
+    """Why the rule is off until measured: PayPay, next to PayPal."""
     assert st.brand_in_domain("paypay.example") == "paypal"
+
+
+# Names that are also a word, a place or a surname (_ORDINARY_NAMES).
+ORDINARY_HONEST = [
+    "steam-cleaning.example",
+    "apple-orchard.example",
+    "apple.example",
+    "apple-valley-services.example",  # one bait word next to a place name
+    "amazon-rainforest-tours.example",
+    "market-outlook.example",
+    "outlook.example",
+    "zoom-photo.example",
+    "adobe-homes.example",
+    "douglas-firs.example",
+    "impots-conseil.example",
+    "correos.cl",  # the post of Chile
+    "leclerc-avocats.example",
+    "garage-leclerc.example",
+]
+ORDINARY_IMPOSTORS = {
+    "apple-id.example": "apple",
+    "appleid.example": "apple",
+    "apple-id-verify.example": "apple",
+    "secure-apple-login.example": "apple",
+    "amazon-billing.example": "amazon",
+    "amazonsecure.example": "amazon",
+    "amaz0n.example": "amazon",
+    "outlook-login.example": "outlook",
+    "0utlook.example": "outlook",
+    "steam-support.example": "steam",
+    "zoom-login.example": "zoom",
+    "adobe-account.example": "adobe",
+    "impots-paiement.example": "impots",
+    "correos-suivi.example": "correos",
+    "leclerc-client.example": "leclerc",
+}
+
+
+@pytest.mark.parametrize("domain", ORDINARY_HONEST)
+def test_a_name_that_is_an_ordinary_word_is_not_read_in_an_ordinary_domain(domain):
+    assert st.brand_in_domain(domain) is None
+
+
+@pytest.mark.parametrize("domain,brand", ORDINARY_IMPOSTORS.items())
+def test_a_name_that_is_an_ordinary_word_counts_next_to_bait_words(domain, brand):
+    assert st.brand_in_domain(domain) == brand
+
+
+def test_ordinary_names_are_names_read_in_domains_and_still_match_as_display_names():
+    names = {n for group in st._DOMAIN_NAMES.values() for n in group}
+    assert names >= st._ORDINARY_NAMES
+    assert st.impersonated_brand("Apple <x@apple-orchard.example>") == "apple"
+    assert st.impersonated_brand("Outlook Team <x@market-outlook.example>") == "outlook"
+
+
+def test_several_bait_words_around_a_name():
+    for domain, brand in (
+        ("credit-agricole-secure-login.example", "credit agricole"),
+        ("secure-login-paypal.example", "paypal"),
+        ("securepaypallogin.example", "paypal"),
+        ("paypal-secure-login-verify.example", "paypal"),
+        ("compte-client-labanquepostale.example", "la banque postale"),
+    ):
+        assert st.brand_in_domain(domain) == brand, domain
+    # Four words are a sentence, not bait around a name, when the name is
+    # glued or hyphenated itself; a word that is no bait stops it too.
+    assert st.brand_in_domain("credit-agricole-secure-login-update-verify.example") is None
+    assert st.brand_in_domain("credit-agricole-secure-hotel.example") is None
+    assert st._bait_words("securelogin") == 2 and st._bait_words("") == 0
+    assert st._bait_words("securehotel") == -1 and st._bait_words("idididid") == -1
 
 
 # Ordinary words, surnames and likely company names one edit from a brand
 # name of six letters or more. Each of these names is in _NEVER_MISSPELT.
 NEIGHBOURS = {
+    "airtel": ["artel", "airtek"],
+    "ca-paris": ["camparis"],
+    "doctolib": ["doctolab"],
+    "outlook": ["outlooks"],
+    "palmpay": ["palmbay"],
+    "revolut": ["revolt", "revolute"],
+    "royalmail": ["royalmall"],
+    "steamcommunity": ["teamcommunity"],
+    "steampowered": ["teampowered"],
+    "valvesoftware": ["valuesoftware"],
+    "boursobank": ["boursebank"],
+    "kudabank": ["kubabank"],
+    "standardbank": ["standartbank"],
+    "sterlingbank": ["stirlingbank"],
+    "wemabank": ["wembank"],
+    "zenithbank": ["zenitbank"],
     "amazon": ["amazone", "amazons"],
     "binance": ["finance"],
     "consensys": ["consensus"],
@@ -229,7 +312,9 @@ ORDINARY_WORDS = _ORDINARY_WORDS_TEXT.split()
 
 
 @pytest.mark.parametrize("name,words", NEIGHBOURS.items())
-def test_a_long_name_next_to_an_ordinary_word_is_never_matched_one_edit_away(name, words):
+def test_a_long_name_next_to_an_ordinary_word_is_never_matched_one_edit_away(name, words, on):
+    # Some of these names are only read with EXTRA_BRANDS (revolut...).
+    on("EXTRA_BRANDS")
     assert name in st._NEVER_MISSPELT
     for word in words:
         assert st._one_edit_apart(word, name), (word, name)
@@ -237,14 +322,34 @@ def test_a_long_name_next_to_an_ordinary_word_is_never_matched_one_edit_away(nam
         assert st.brand_in_domain(f"{word}-studio.example") is None, word
     # The name itself, with a bait word or with digits, is still found.
     brand = st.brand_in_domain(f"{name}-secure.example")
-    assert brand is not None and name in st._DOMAIN_NAMES[brand]
+    assert brand is not None and name in st._MORE_DOMAIN_NAMES[brand]
     assert st.brand_in_domain(f"{name}secure.example") is not None
 
 
 def test_the_names_never_matched_one_edit_away_are_names_long_enough_to_be():
-    names = {n for group in st._DOMAIN_NAMES.values() for n in group}
+    names = {n for group in st._MORE_DOMAIN_NAMES.values() for n in group}
     assert {n for n in names if len(n) >= st._MISSPELT_MIN} >= st._NEVER_MISSPELT
     assert set(NEIGHBOURS) == st._NEVER_MISSPELT
+
+
+_REVIEWED_NEIGHBOURS_TEXT = """
+    artel airtek revolt revolute stirling sterling palmbay royalmall
+    valuesoftware teampowered teamcommunity camparis doctolab zenitbank
+    stirlingbank outlooks amazone goggle finance postal haystack minted
+    consensus leclercq youtuber correo impot tunes cloud capris moneypoint
+"""
+
+
+def test_every_name_read_in_a_domain_was_checked_against_ordinary_words(on):
+    """The words, places and company names found one edit or less from a
+    name when the table was reviewed. None may be flagged, with or
+    without EXTRA_BRANDS; a new name in the tables needs the same look."""
+    near = _REVIEWED_NEIGHBOURS_TEXT.split()
+    for extra in (False, True):
+        on("EXTRA_BRANDS", extra)
+        for word in near:
+            for domain in (f"{word}.example", f"{word}-capital.example", f"{word}.shop"):
+                assert st.brand_in_domain(domain) is None, (domain, extra)
 
 
 def test_a_domain_made_of_an_ordinary_word_is_only_flagged_for_the_exact_name():
@@ -274,11 +379,11 @@ def test_one_edit_apart():
 
 
 def test_the_allow_list_and_the_known_domains_are_never_flagged(on):
-    assert st.brand_in_domain("steam-cleaning.example") == "steam"
-    on("IMPERSONATION_DOMAIN_ALLOW", frozenset({"steam-cleaning.example"}))
-    assert st.brand_in_domain("steam-cleaning.example") is None
-    assert st.brand_in_domain("jobs.steam-cleaning.example") is None
-    assert st.brand_in_domain("steam-cleaners.example") == "steam"
+    assert st.brand_in_domain("paypay.example") == "paypal"
+    on("IMPERSONATION_DOMAIN_ALLOW", frozenset({"paypay.example"}))
+    assert st.brand_in_domain("paypay.example") is None
+    assert st.brand_in_domain("jobs.paypay.example") is None
+    assert st.brand_in_domain("paypay-shop.example") == "paypal"
     # A domain of the allowlist or of WELL_KNOWN, whatever it resembles.
     trusted = next(iter(st.TRUSTED_DOMAINS))
     assert st.brand_in_domain(trusted) is None

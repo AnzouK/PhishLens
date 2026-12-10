@@ -227,8 +227,8 @@ def _on(name: str) -> bool:
 # "paypa1.example", "micr0soft-login.example") when the brand does not own
 # that domain, close misspellings included (sender_trust.brand_in_domain).
 # Counts like a brand in the display name. Risk: a real company whose
-# name contains a brand ("steam-cleaning.example") or is one letter from
-# a long one ("paypay.example" next to "paypal").
+# name holds a brand next to a bait word ("apple-service.example") or is
+# one letter from a long one ("paypay.example" next to "paypal").
 IMPERSONATION_DOMAIN_RULE = _on("IMPERSONATION_DOMAIN_RULE")
 
 
@@ -295,7 +295,7 @@ ALIGNED_IGNORES_FOOTER_LINKS = _on("ALIGNED_IGNORES_FOOTER_LINKS")
 # to the sender score (candidate_rules.free_reply_to).
 FREE_REPLY_TO_RULE = _on("FREE_REPLY_TO_RULE")
 FREE_REPLY_TO_WEIGHT = 0.45
-# known_domains.EXTRA_BRANDS and EXTRA_BRAND_DOMAINS join BRANDS.
+# The names of known_domains.EXTRA_BRANDS join BRANDS.
 EXTRA_BRANDS = _on("EXTRA_BRANDS")
 
 
