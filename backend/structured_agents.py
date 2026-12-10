@@ -21,7 +21,14 @@ import settings
 from auth_headers import org_domain
 from email_parsing import urls_in_text
 from known_domains import SUSPICIOUS_TLDS, URL_SHORTENERS
-from link_alignment import authority_of, browser_url, ip_host, on_cloud_file_host, well_known_link
+from link_alignment import (
+    TRACKING,
+    authority_of,
+    browser_url,
+    ip_host,
+    on_cloud_file_host,
+    well_known_link,
+)
 from link_alignment import link_host as _host
 from sender_trust import impersonated_brand, sender_domain
 from settings import (
@@ -111,6 +118,17 @@ def _resolve_agent_file(stem: str, env_var: str) -> Path | None:
     the cache, then from Hugging Face), then .joblib."""
     local = os.environ.get(env_var)
     if local and Path(local).exists():
+        # The second URL agent was never a pickle: a local file of
+        # another kind is refused whatever AGENTS_ALLOW_PICKLE says, so
+        # that the old setting cannot open a new way to run code.
+        if stem == URL_AGENT_V2_STEM and Path(local).suffix != ".skops":
+            logger.warning(
+                "%s=%s is not a .skops file: not loaded (the second URL agent is never "
+                "read as a pickle, even with AGENTS_ALLOW_PICKLE=1).",
+                env_var,
+                Path(local).name,
+            )
+            return None
         return Path(local)
     path = _cache_fetch(f"{stem}.skops") or _hf_fetch(f"{stem}.skops")
     if path:
@@ -258,13 +276,18 @@ def v2_links(urls: list[str]) -> list[str]:
     """The links the second agent scores: at most URL_V2_MAX_LINKS, the
     first link of each host before a second link of any, so that forty
     links to one newsletter host do not push the one lure out. Links to
-    large known sites are left to the rules, as for the first model."""
+    large known sites are left to the rules, as for the first model, and
+    so are click-tracking links (link_alignment.TRACKING): their long
+    random addresses say nothing about where the reader ends up, and
+    every newsletter carries them."""
     first: dict[str, str] = {}
     later: list[str] = []
     for u in dict.fromkeys(urls):
         if well_known_link(u):
             continue
         host = _host(u)
+        if org_domain(host) in TRACKING:
+            continue
         if host in first:
             later.append(u)
         else:
@@ -389,11 +412,24 @@ def _check_v2(agent) -> None:
         count = getattr(part, "n_features_in_", len(names))
         if count != len(names):
             raise ValueError(f"{type(part).__name__} expects {count} features, not {len(names)}")
-    version = (agent.training_history or {}).get("features_version")
+    history = agent.training_history or {}
+    version = history.get("features_version")
     if version != url_features_v2.FEATURES_VERSION:
         raise ValueError(
             f"it was trained on features version {version!r}, this server computes "
             f"version {url_features_v2.FEATURES_VERSION}"
+        )
+    # The brands and the tables the features read (known_domains.py) may
+    # have gained a name since the model was trained. The features mean
+    # the same, so the model is kept; the log says to retrain.
+    digest = history.get("tables_digest")
+    if digest != url_features_v2.TABLES_DIGEST:
+        logger.warning(
+            "%s.skops was trained with other brand and host tables (%s, this server has %s): "
+            "it is used, and should be retrained on the current tables.",
+            URL_AGENT_V2_STEM,
+            digest,
+            url_features_v2.TABLES_DIGEST,
         )
 
 

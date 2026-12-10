@@ -81,7 +81,8 @@ backend share one version number.
   email, those behind a button included, where the first only scores
   links written in the text. It needs a model file that is not
   published yet; without it the server says so and works as before.
-  See "The second URL agent" in `docs/operations.md`.
+  With the setting on, the links of an attachment are scored by it
+  too. See "The second URL agent" in `docs/operations.md`.
 - The extension sends two optional hints those rules can read:
   the links whose text shows an address that is not their target
   (`link_texts`), and in Gmail the extension of each attachment's name

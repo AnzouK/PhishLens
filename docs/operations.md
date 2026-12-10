@@ -324,27 +324,48 @@ gets the rule score. `URL_AGENT_V2=1` puts a second model in its place,
 trained on recent addresses with the features of
 `backend/url_features_v2.py`, which reads one address at a time and so
 scores every link, hidden ones included (30 links per email at most, the
-first of each host before a second of any; links to large known sites
-keep the rule score). It is off, like the detection candidates and for
-the same reason: it moves the link score of most emails, so it waits for
-a benchmark on real mail.
+first of each host before a second of any). Links to large known sites
+and click-tracking links (`TRACKING` in `backend/link_alignment.py`)
+keep the rule score: a tracker's long random address says nothing about
+where the reader ends up. It is off, like the detection candidates and
+for the same reason: it moves the link score of most emails, so it waits
+for a benchmark on real mail.
+
+The same agent scores the links of an attachment (`/analyse_attachment`):
+with the setting on, a link inside a PDF or an Office document gets the
+second model's score, where the first only scored links written in the
+document's text. Half of an attachment's fused score is its link score,
+so attachment verdicts move too; measure them with the emails.
 
 The model file is `url_agent_v2.skops`. It is looked for like the other
 agents: the path in `URL_AGENT_V2_PATH`, then `AGENTS_CACHE_DIR`, then
 the agents repository on Hugging Face (`HF_AGENTS_REPO`), with the same
-type allowlist and never as a pickle. No such file is published yet.
-When the setting is on and the file is missing, does not load, or was
-trained on other features (another list of names, another count, another
-`features_version`), the server logs a warning that says which, and
-works as without the setting. `/health` then shows
-`"url_agent_v2": "not_loaded"`; with the model in service it shows
-`"in_service"`, `agents.url` is `model_v2`, and each answer of
+type allowlist and never as a pickle: a `URL_AGENT_V2_PATH` that does
+not end with `.skops` is refused, even with `AGENTS_ALLOW_PICKLE=1`. No
+such file is published yet. When the setting is on and the file is
+missing, does not load, or was trained on other features (another list
+of names, another count, another `features_version`), the server logs a
+warning that says which, and works as without the setting. `/health`
+then shows `"url_agent_v2": "not_loaded"`; with the model in service it
+shows `"in_service"`, `agents.url` is `model_v2`, and each answer of
 `/analyse` has `agents.url.source: model_v2`.
+
+The features read the brands and the host tables of
+`backend/known_domains.py`, the ones the rules use. A brand added there
+after a model was trained widens what the brand features see without
+changing what they mean: the model stays in service, and the server
+logs once at start that its tables are not those of the training
+(`tables_digest` in the model file), which is the reminder to retrain.
 
 What does not change: the link score alone still never decides. On the
 `default` path it needs a threat-intelligence hit or a strong link sign,
 as before; the second agent only gives hidden links a score worth that
-name, which the fused score and `HIGH_ABUSE_TLD_RULE` then read.
+name, which the fused score and `HIGH_ABUSE_TLD_RULE` then read. With
+both settings on, a link on a cheap top-level domain behind a button,
+under calm wording and with nothing in its address, is forced when the
+second model gives that link 0.85 or more and left alone under it: the
+rule is then as good as the model is on such domains, so measure the
+two together.
 
 ## Observe
 
