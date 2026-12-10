@@ -258,7 +258,10 @@ def footer_link(url: str) -> bool:
     """Return True for an unsubscribe, preferences or legal link (see above)."""
     host = link_host(url)
     sub = host[: -len(org_domain(host))] if host else ""
-    rest = browser_url(url).split("://", 1)[-1].partition("/")[2]
+    # Everything after the host: a path, or a query or fragment that
+    # comes straight after it ("https://shop.example?unsubscribe=1").
+    after = browser_url(url).split("://", 1)[-1]
+    rest = after[len(authority_of(after)) :]
     return bool(_FOOTER_LINK_RE.search(sub + "/" + unquote(rest[:500])))
 
 

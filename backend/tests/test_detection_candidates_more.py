@@ -915,6 +915,12 @@ def test_footer_links():
         "https://shop.example/legal/terms",
         "https://shop.example/CGV",
         "https://shop.example/opt-out",
+        # A query or a fragment straight after the host, with no "/".
+        "https://shop.example?unsubscribe=1",
+        "https://www.shop.example?action=opt-out&u=7",
+        "https://shop.example#privacy",
+        "https://user@shop.example:8443?unsubscribe=1",
+        "HTTPS://Shop.Example?Unsubscribe=1",
     ):
         assert footer_link(url), url
     for url in (
@@ -924,6 +930,9 @@ def test_footer_links():
         "https://privacy.example/",  # the organisation's own name
         "https://shop.example/terminal",
         "https://shop.example/unsubtle",
+        "https://shop.example?page=orders",
+        "https://shop.example",
+        "https://unsubscribe@shop.example/orders",  # a user name is not the address
     ):
         assert not footer_link(url), url
 
