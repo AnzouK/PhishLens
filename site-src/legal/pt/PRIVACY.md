@@ -1,6 +1,6 @@
 # Política de privacidade do PhishLens
 
-Última atualização: 24 de novembro de 2026.
+Última atualização: 10 de dezembro de 2026.
 
 O PhishLens é uma extensão do Chrome que verifica se os e-mails são
 phishing. Esta página explica que dados trata, para onde vão e o que é
@@ -31,6 +31,9 @@ do Outlook:
 
 - o texto da mensagem, o assunto e o nome e endereço do remetente;
 - os destinos dos links da mensagem;
+- no Gmail, a extensão do nome de cada anexo (`pdf`, ou `pdf.exe`
+  quando uma extensão de documento é seguida de outra), nunca o nome
+  em si nem o ficheiro;
 - as indicações de autenticação que o Gmail mostra (enviado por,
   assinado por);
 - com **Ler os cabeçalhos completos** ativo (predefinição), a mensagem

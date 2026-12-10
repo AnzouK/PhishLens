@@ -1,6 +1,6 @@
 # Privacybeleid van PhishLens
 
-Laatst bijgewerkt: 24 november 2026.
+Laatst bijgewerkt: 10 december 2026.
 
 PhishLens is een Chrome-extensie die e-mails op phishing controleert.
 Deze pagina legt uit welke gegevens ze verwerkt, waar die naartoe gaan
@@ -32,6 +32,9 @@ Outlook-pagina:
 
 - de tekst van het bericht, het onderwerp en de naam en het adres van de afzender;
 - de bestemmingen van de links in het bericht;
+- in Gmail de extensie van de naam van elke bijlage (`pdf`, of
+  `pdf.exe` wanneer een documentextensie door een andere wordt gevolgd),
+  nooit de naam zelf en niet het bestand;
 - de authenticatiehints die Gmail toont (verzonden door, ondertekend
   door);
 - met **Volledige headers lezen** aan (standaard) het originele bericht

@@ -1,6 +1,6 @@
 # Datenschutzerklärung von PhishLens
 
-Zuletzt aktualisiert: 24. November 2026.
+Zuletzt aktualisiert: 10. Dezember 2026.
 
 PhishLens ist eine Chrome-Erweiterung, die E-Mails auf Phishing prüft.
 Diese Seite erklärt, welche Daten sie verarbeitet, wohin diese gehen und
@@ -33,6 +33,9 @@ Outlook-Seite:
 
 - den Text der Nachricht, ihren Betreff sowie Namen und Adresse des Absenders;
 - die Ziele der Links in der Nachricht;
+- in Gmail die Endung des Namens jedes Anhangs (`pdf`, oder `pdf.exe`,
+  wenn auf eine Dokumentendung eine weitere folgt), nie den Namen
+  selbst und nicht die Datei;
 - die Authentifizierungshinweise, die Gmail anzeigt (gesendet von,
   signiert von);
 - bei eingeschaltetem **Vollständige Header lesen** (Standard) die

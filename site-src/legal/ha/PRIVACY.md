@@ -1,6 +1,6 @@
 # Manufar sirri ta PhishLens
 
-An sabunta ta ƙarshe: 24 ga Nuwamba, 2026.
+An sabunta ta ƙarshe: 10 ga Disamba, 2026.
 
 PhishLens ƙarin Chrome ne da ke duba ko imel phishing ne. Wannan shafin
 yana bayyana bayanan da yake sarrafawa, inda suke zuwa da abin da ake
@@ -31,6 +31,9 @@ Outlook da ke buɗe:
 
 - rubutun saƙon, jigonsa, da suna da adireshin mai aikawa;
 - inda hanyoyin haɗin cikin saƙon ke zuwa;
+- a Gmail, ƙarshen sunan kowane haɗe-haɗe, wato nau'in fayil ɗin
+  (`pdf`, ko `pdf.exe` idan wani nau'i ya biyo bayan nau'in takarda),
+  ba sunan kansa ba kuma ba fayil ɗin ba;
 - alamun tabbatarwa da Gmail ke nunawa (wanda ya aika, wanda ya sa
   hannu);
 - idan **Karanta cikakkun kanun saƙo** yana kunne (na asali), saƙon
