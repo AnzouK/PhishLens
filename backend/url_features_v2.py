@@ -439,7 +439,9 @@ def features(url: str) -> dict[str, float]:
             "tld_token_in_subdomain": float(any(s in TLD_TOKENS for s in sub_labels[1:])),
             "brand_in_path": float(in_path),
             "bait_words": float(
-                sum(_bait_in(_tokens(lab)) for lab in host.split("."))
+                # The labels of the host but its last (".security" is a
+                # top-level domain), then what follows the host.
+                sum(_bait_in(_tokens(lab)) for lab in host.split(".")[:-1])
                 + sum(map(_bait_in, segments))
             ),
             "embedded_url": float(bool(re.search(r"https?:|//|www\.", rest))),

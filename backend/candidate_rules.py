@@ -26,6 +26,7 @@ from email.header import decode_header, make_header
 from typing import Any
 
 from bs4 import BeautifulSoup
+from bs4.element import CData, NavigableString, Tag
 
 from auth_headers import org_domain, sender_domain
 from email_parsing import _MAX_PARSED, absolute_http, without_inline_data
@@ -309,18 +310,30 @@ def _file_name_exts() -> frozenset[str]:
 
 FILE_NAME_EXTS = _file_name_exts()
 
-# A short instruction to sign in, in English and French without accents:
-# "Sign in at paypal.com", "Connectez-vous sur ameli.fr", "Confirm your
-# account on paypal.com". The verbs of the second group are also nouns
-# ("the latest update from microsoft.com"), so they need "your" after.
+# A short instruction to sign in or to go to the site, in English and
+# French without accents: "Sign in at paypal.com", "Connectez-vous sur
+# ameli.fr", "Confirm your account on paypal.com", "Go to paypal.com".
+# Such a sentence says where the link leads; "Why paypal.com changed its
+# fees" does not. The verbs of the second group are also nouns ("the
+# latest update from microsoft.com"), so they need "your" after.
 _LOGIN_PHRASE_RE = re.compile(
     r"\b(?:sign[ -]?in|log[ -]?in|log[ -]?on|connectez|connecter|connexion|identifiez|identifier"
+    r"|go to|visit|continue to|proceed to|rendez[ -]vous sur|allez sur"
     r"|(?:verify|confirm|update|unlock|restore|reactivate|validate|secure"
     r"|verifiez|confirmez|mettez a jour|debloquez|reactivez|validez|securisez)"
     r" (?:your|my|votre|vos|mon|ma|mes)"
     r"|(?:access|accedez a) (?:your|my|votre|vos|mon|ma|mes))\b"
 )
 MAX_LOGIN_PHRASE_WORDS = 8
+# What may stand around an address without making a sentence of it:
+# "www.paypal.com.", "(paypal.com)", an arrow in front.
+_AROUND_AN_ADDRESS = (
+    " \t.,;:!?()[]{}<>\"'`*|=+~^_-\u00ab\u00bb\u2013\u2014\u2022\u00b7\u2192\u203a\u25b6"
+)
+# Domain names read in one link text. The text is 200 characters long
+# at most, so this is every name it can hold: five other names written
+# before the brand's must not hide it.
+_MAX_NAMES_IN_TEXT = 40
 
 
 def _owned_by_a_brand(org: str) -> bool:
@@ -344,24 +357,32 @@ def shown_site(text: str) -> tuple[str, bool]:
     whether the text is nothing but that address; ("", False) for none.
 
     A text that is an address counts whatever the domain, a file name
-    aside (FILE_NAME_EXTS). Inside a longer text only the domain of a
-    known brand or site counts: "version 2.0" or "file.name" in a
-    sentence are not addresses.
+    aside (FILE_NAME_EXTS); punctuation around it, or the site's own
+    name next to it, does not make a sentence of it. Inside a longer
+    text only the domain of a known brand or site counts: "version 2.0"
+    or "file.name" in a sentence are not addresses.
     """
     text = link_text(text)
-    if not text:
+    bare = text.strip(_AROUND_AN_ADDRESS)
+    if not bare:
         return "", False
-    if _ADDRESS_TEXT_RE.match(text):
-        host = link_host(text)
-        if not text.startswith(("http://", "https://")) and _file_name(host):
+    if _ADDRESS_TEXT_RE.match(bare):
+        host = link_host(bare)
+        if not bare.startswith(("http://", "https://")) and _file_name(host):
             return "", False
         return org_domain(host), True
-    for name in _DOMAIN_IN_TEXT_RE.findall(text)[:5]:
+    for found in list(_DOMAIN_IN_TEXT_RE.finditer(text))[:_MAX_NAMES_IN_TEXT]:
+        name = found.group()
         if _file_name(name):
             continue
         org = org_domain(name)
         if _owned_by_a_brand(org):
-            return org, False
+            # "PayPal: www.paypal.com" is still nothing but the address:
+            # the only other words are the site's own name.
+            rest = text[: found.start()] + " " + re.sub(r"^[/?#]\S*", "", text[found.end() :])
+            label = org.split(".")[0]
+            own_words = {label, label.replace("-", ""), *label.split("-"), "www", "http", "https"}
+            return org, set(re.findall(r"[a-z0-9]+", rest)) <= own_words
     return "", False
 
 
@@ -616,6 +637,39 @@ def _html_sources(msg) -> list[str]:
     return sources
 
 
+# Nodes read under one link, and under all the links of one .eml.
+_MAX_LINK_NODES = 2_000
+_MAX_LINK_NODES_PER_EMAIL = 300_000
+# Tags that start a new line on screen; the others (<b>, <span>) do not
+# separate two pieces of text: "pay<b>pal</b>.com" shows "paypal.com".
+_LINE_TAGS = frozenset(["br", "div", "p", "td", "th", "tr", "li", "table", "h1", "h2", "h3", "h4"])
+
+
+def _text_under(tag, most: int) -> tuple[str, int]:
+    """(the text a reader sees for a link, nodes read).
+
+    Pieces of text are joined as a browser shows them, without a space
+    between inline tags. The reading stops at the next link: a browser
+    ends a link where another begins, while the parser used here puts
+    the second inside the first, and every outer link would hold the
+    text of all the inner ones. At most `most` nodes are read.
+    """
+    parts: list[str] = []
+    read = 0
+    for node in tag.descendants:
+        read += 1
+        if read > most:
+            break
+        if isinstance(node, Tag):
+            if node.name == "a":
+                break
+            if node.name in _LINE_TAGS:
+                parts.append(" ")
+        elif type(node) in (NavigableString, CData):
+            parts.append(str(node))
+    return "".join(parts), read
+
+
 def eml_link_texts(raw_bytes: bytes) -> list[tuple[str, str]]:
     """The (text, target) pairs of the links of a .eml whose text shows
     another site than their target (mismatch).
@@ -623,19 +677,20 @@ def eml_link_texts(raw_bytes: bytes) -> list[tuple[str, str]]:
     Links whose text is their own address, file names and plain words
     are not kept, so that two hundred honest links in front of the lure
     do not fill the list. The work is capped all the same: 5,000 links
-    per HTML part and _MAX_PARSED characters of link text in all.
+    per HTML part, _MAX_LINK_NODES nodes under one link and
+    _MAX_LINK_NODES_PER_EMAIL under all of them.
     """
     pairs: list[tuple[str, str]] = []
-    budget = _MAX_PARSED
+    budget = _MAX_LINK_NODES_PER_EMAIL
     for src in _html_sources(_message(raw_bytes)):
         soup = BeautifulSoup(without_inline_data(src)[:_MAX_PARSED], "html.parser")
         for tag in soup.find_all("a", limit=5000):
             url = absolute_http(tag.get("href") or "")
             if not url:
                 continue
-            raw = tag.get_text(" ", strip=True)
-            budget -= len(raw)
-            if budget < 0:
+            raw, read = _text_under(tag, min(_MAX_LINK_NODES, budget))
+            budget -= read
+            if budget <= 0:
                 return pairs
             if "." not in raw:
                 continue

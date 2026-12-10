@@ -15,6 +15,7 @@ from email.message import EmailMessage
 
 import numpy as np
 import pytest
+from bs4 import BeautifulSoup
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")  # TestClient transport
@@ -576,6 +577,95 @@ def test_a_brand_address_inside_a_sentence_needs_one_more_sign():
     # A whole address decides whatever the rest.
     assert cr.deceptive_links([("paypal.com", post_)]).decides == (post_,)
     assert cr.deceptive_links([("https://www.paypal.com/fees", post_)]).decides == (post_,)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "www.paypal.com.",
+        "(paypal.com)",
+        "\u2192 www.paypal.com",
+        "paypal.com \u00bb",
+        "PayPal: www.paypal.com",
+        "PayPal - paypal.com/signin",
+        "[ https://www.paypal.com/signin ]",
+    ],
+)
+def test_punctuation_or_the_sites_own_name_do_not_make_a_sentence_of_an_address(text):
+    """Or a full stop after "www.paypal.com" would turn the address into
+    a sentence, which needs one more sign."""
+    evil = "https://evil.example/x"
+    assert cr.shown_site(text) == ("paypal.com", True)
+    assert cr.deceptive_links([(text, evil)]).decides == (evil,)
+
+
+def test_an_unknown_address_with_punctuation_around_it_is_still_read():
+    assert cr.shown_site("www.shop.example.") == ("shop.example", True)
+    assert cr.shown_site("(shop.example)") == ("shop.example", True)
+    assert cr.shown_site("...") == ("", False) and cr.shown_site(" . ") == ("", False)
+    # Another word next to a brand's address makes it a sentence again.
+    assert cr.shown_site("Amazon deals: amazon.com") == ("amazon.com", False)
+
+
+def test_names_written_before_the_brands_do_not_hide_it():
+    evil = "https://evil.example/login"
+    text = "a.example b.example c.example d.example e.example f.example then paypal.com"
+    assert cr.shown_site(text) == ("paypal.com", False)
+    assert cr.deceptive_links([(text, evil)]).decides == (evil,)
+
+
+def test_a_short_instruction_to_go_to_a_site_says_where_the_link_leads():
+    post_ = "https://blog.example/post"
+    for text in ("Go to paypal.com", "Visit amazon.com today", "Rendez-vous sur ameli.fr"):
+        assert cr.login_phrase(text), text
+        assert cr.deceptive_links([(text, post_)]).decides == (post_,), text
+
+
+def nested(depth: int, text: str = "") -> str:
+    return "".join(f'<a href="https://n{i}.example/">' for i in range(depth)) + text
+
+
+def test_links_written_inside_one_another_are_read_as_a_browser_shows_them():
+    """A browser ends a link where the next begins; the parser nests
+    them. Each link is read up to the next one, so 3,000 links left
+    open cost no more than 3,000 closed ones and hide nothing."""
+    import time
+
+    evil = "https://evil.example/x"
+    html = (
+        f"<p>{WORDS}</p>" + nested(3000, "<span>x</span>" * 20) + f'<a href="{evil}">paypal.com</a>'
+    )
+    raw = base64.b64decode(eml(html=html))
+    started = time.monotonic()
+    pairs = cr.eml_link_texts(raw)
+    assert time.monotonic() - started < 5
+    assert pairs == [("paypal.com", evil)]
+    # An outer link does not borrow the text of the one written inside it.
+    inner = '<a href="https://blog.example/a">Read more <a href="https://www.paypal.com/">paypal.com</a></a>'
+    assert cr.eml_link_texts(base64.b64decode(eml(html=inner))) == []
+
+
+def test_a_link_text_is_joined_as_a_browser_shows_it():
+    evil = "https://evil.example/x"
+
+    def under(html: str) -> str:
+        return cr.link_text(cr._text_under(BeautifulSoup(html, "html.parser").a, 100)[0])
+
+    # Inline tags do not separate: the reader sees "paypal.com".
+    assert under("<a>pay<b>pal</b>.com</a>") == "paypal.com"
+    assert under("<a>pay<span></span>pal.com</a>") == "paypal.com"
+    assert under("<a> one <b>two</b><!-- no --> three </a>") == "one two three"
+    # A new line does.
+    assert under("<a>paypal.com<br>Sign in</a>") == "paypal.com sign in"
+    assert under("<a><div>paypal.com</div><div>Sign in</div></a>") == "paypal.com sign in"
+    assert cr._text_under(BeautifulSoup("<a>one<b>two</b>three</a>", "html.parser").a, 2)[1] == 3
+    for html in (
+        "pay<b>pal</b>.com",
+        "pay<span></span>pal.com",
+        "<font>www.</font>paypal<i>.com</i>",
+    ):
+        raw = base64.b64decode(eml(html=f'<p>{WORDS}</p><a href="{evil}">{html}</a>'))
+        assert cr.deceptive_links(cr.eml_link_texts(raw)).decides == (evil,), html
 
 
 FILE_NAMES = [

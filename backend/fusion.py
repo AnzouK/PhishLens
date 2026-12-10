@@ -283,15 +283,10 @@ def decide_email(
         # nothing proves. A signed newsletter cites third parties with
         # such names (apple-service.example, paypay.example): there it
         # takes a second sign, in the link's address (brand_link_backed),
-        # in the wording, or a link shown as another site.
+        # in the wording, or a link shown as another site (one that
+        # decides: a brand merely named in a sentence is not one).
         "brand_in_link": brand_in_link
-        and (
-            path.name not in _SIGNED_PATHS
-            or brand_link_backed
-            or wording
-            or deceptive_link_text
-            or deceptive_link_mention
-        ),
+        and (path.name not in _SIGNED_PATHS or brand_link_backed or wording or deceptive_link_text),
         # A link shown as one site that opens another. A brand's address
         # in the middle of an ordinary sentence only counts with the
         # wording (candidate_rules.deceptive_links).

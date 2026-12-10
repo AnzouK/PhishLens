@@ -310,6 +310,7 @@ def test_where_a_brand_stands_in_an_address():
         ("https://evil.example/verify-your-account", 2),
         ("https://evil.example/login.php", 1),
         ("https://secure-login.example/", 2),
+        ("https://news.security/", 0),  # a top-level domain is not a word of the address
         ("https://evil.example/a?next=verify", 1),
         # French
         ("https://evil.example/connexion", 1),

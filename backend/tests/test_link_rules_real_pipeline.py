@@ -523,6 +523,23 @@ def test_brand_in_link_on_a_signed_sender_with_a_deceptive_text_decides(client, 
     assert res["forced_by"] == ["brand_in_link", "deceptive_link_text"]
 
 
+@pytest.mark.parametrize("auth,path", SIGNED_PATHS)
+def test_brand_in_link_on_a_signed_sender_a_brand_named_in_a_sentence_is_not_a_second_sign(
+    client, on, auth, path
+):
+    """An article about PayPal's fees and a partner called apple-service
+    in the same signed newsletter: neither decides, nor do both."""
+    on("BRAND_IN_LINK_RULE")
+    on("DECEPTIVE_LINK_TEXT_RULE")
+    html = button("https://blog.example/post", "Why paypal.com changed its fees") + button(
+        "https://apple-service.example/repairs/book", "Our partner"
+    )
+    res = scan(client, **html_mail(html, auth=auth("unknownco.example")))
+    assert res["trust_path"] == path
+    assert res["brand_in_link"] == "apple" and res["deceptive_link_text"] is True
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+
+
 @pytest.mark.parametrize("link", THIRD_PARTIES[:2])
 def test_brand_in_link_on_an_unproven_sender_the_name_still_decides_alone(client, on, link):
     """For a sender nothing proves the rule is as before: the name in
@@ -760,6 +777,9 @@ def test_deceptive_text_on_a_brand_named_in_a_sentence_does_not_decide_alone(
         button("https://blog.example/account/verify", "Why paypal.com changed its fees"),
         button("https://paypal-fees.top/post", "Why paypal.com changed its fees"),
         button("https://blog.example/post", "paypal.com"),
+        button("https://blog.example/post", "www.paypal.com."),
+        button("https://blog.example/post", "PayPal: www.paypal.com"),
+        button("https://blog.example/post", "Go to paypal.com"),
     ],
 )
 def test_deceptive_text_on_a_brand_in_a_sentence_with_one_more_sign_decides(client, on, html):
