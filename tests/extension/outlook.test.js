@@ -205,6 +205,24 @@ test("a subject that starts with the label does not make a received message a dr
     }
 });
 
+test("a sender whose name starts with the label does not make the message a draft", async () => {
+    const text = "Your mailbox is almost full, sign in today to keep receiving mail.";
+    for (const label of ["[Draft]", "[Brouillon]"]) {
+        const { scan } = page([
+            { from: "Ana Silva<ana@corp.example>", text: "First message of the conversation, sent on Monday." },
+            { from: `${label} Support<support@attacker.example>`, text },
+        ]);
+        const payload = await scan();
+        assert.equal(payload.raw_text, text);
+        assert.equal(payload.sender_email, "support@attacker.example");
+        assert.equal(payload.sender_name, `${label} Support`);
+        assert.equal(payload.client_context.thread_messages, 2);
+    }
+    // The name in a label of the From line (the avatar), as Outlook writes it.
+    const { scan } = page([{ fromLabel: "Support<support@attacker.example>", fromName: "[Draft] Support", text }]);
+    assert.equal((await scan()).raw_text, text);
+});
+
 test("a draft elsewhere in the conversation does not hide a message with no From line", async () => {
     const received = "The received message, which has no From line in this view.";
     for (const draft of ["label", "editor"]) {

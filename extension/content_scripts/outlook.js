@@ -77,9 +77,11 @@ function textOutside(root, skip, limit = 300) {
 PL.olTextOutside = textOutside;
 
 function isDraft(body) {
-    // The subject of the conversation is not read either: the sender
-    // wrote it, and "[Draft] Budget" would make a received message a draft.
-    const notAround = (node) => node.matches(SEL.body) || node.matches(SEL.subject);
+    // The subject of the conversation and the From line are not read
+    // either: the sender wrote them, and "[Draft] Budget" or a sender
+    // named "[Draft] Support" would make a received message a draft,
+    // which is never scanned.
+    const notAround = (node) => node.matches(SEL.body) || node.matches(SEL.subject) || node.matches(SEL.from);
     let el = body;
     for (let i = 0; i < 8 && el && el !== document.body; i++) {
         el = el.parentElement;
