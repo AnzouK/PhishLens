@@ -30,6 +30,7 @@ in "amelioration", "auth" not in "author", "apple" not in "pineapple".
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import re
@@ -305,6 +306,9 @@ def _token_shows(tokens: list[str], name: str) -> bool:
     return any(t in BAIT_WORDS for t in tokens if t != name)
 
 
+# The links of one email share a few hosts, and this reading is the
+# costly one (every name, one edit away): kept for the last labels seen.
+@functools.lru_cache(maxsize=4096)
 def _label_names(label: str, tld: str) -> tuple[bool, bool]:
     """(the registered label shows a brand, it resembles one) for a
     domain no brand owns: the reading of sender_trust.brand_in_domain,
@@ -319,6 +323,12 @@ def _label_names(label: str, tld: str) -> tuple[bool, bool]:
             shows = shows or _label_shows(label, name, tld)
             resembles = resembles or _label_resembles(label, name)
     return shows, resembles and not shows
+
+
+@functools.lru_cache(maxsize=4096)
+def _owned(org: str) -> bool:
+    """A domain that belongs to a brand, or a large known site."""
+    return org in WELL_KNOWN or any(_brand_owns(d, org) for d in ALL_BRANDS.values())
 
 
 def features(url: str) -> dict[str, float]:
@@ -355,9 +365,7 @@ def features(url: str) -> dict[str, float]:
 
     # The brands that do not own this domain. A domain that belongs to
     # one brand, or a large known site, shows none: youtube.com/google.
-    owned = bool(org) and (
-        org in WELL_KNOWN or any(_brand_owns(d, org) for d in ALL_BRANDS.values())
-    )
+    owned = bool(org) and _owned(org)
     in_label = lookalike = in_sub = in_path = False
     if org and not owned:
         in_label, lookalike = _label_names(label, tld)
@@ -365,12 +373,15 @@ def features(url: str) -> dict[str, float]:
         # A bait word anywhere in the host backs an ordinary name in a
         # subdomain ("apple.id-confirm.example"), not "outlook.corp.example".
         backing = [t for t in host_tokens if t in BAIT_WORDS]
-        for names in BRAND_NAMES.values():
-            for name in names:
-                in_sub = (
-                    in_sub or _token_shows([*sub_tokens, *backing], name) and name in sub_tokens
-                )
-                in_path = in_path or any(_token_shows(s, name) for s in segments)
+        in_sub = any(
+            _token_shows([*sub_tokens, *backing], name)
+            for name in _ALL_NAMES.intersection(sub_tokens)
+        )
+        in_path = any(
+            _token_shows(tokens, name)
+            for tokens in segments
+            for name in _ALL_NAMES.intersection(tokens)
+        )
     ext = (
         path.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
     )
