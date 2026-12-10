@@ -1013,6 +1013,34 @@ def test_free_reply_to_on_adds_to_the_sender_score_under_phishing_wording(client
     assert res["free_reply_to"] is False and res["verdict"] == "safe"
 
 
+def test_free_reply_to_on_never_lifts_the_sender_score_of_a_trusted_sender(client, scores, on):
+    """The rule ran after the ceiling of a trusted sender and took its
+    sender score from 0.05 to 0.50."""
+    trusted = sorted(st.TRUSTED_DOMAINS)[0]
+    signed = (
+        f"dkim=pass header.i=@{trusted}; spf=pass smtp.mailfrom={trusted}; "
+        f"dmarc=pass header.from={trusted}"
+    )
+    raw = eml(sender=f"Billing <billing@{trusted}>", auth=signed, reply_to="team.billing@gmail.com")
+    scores(text=0.60)
+    off = post(client, raw_email_b64=raw)
+    assert off["trust_path"] == "trusted_sender"
+    on("FREE_REPLY_TO_RULE")
+    res = post(client, raw_email_b64=raw)
+    assert res["trust_path"] == "trusted_sender" and res["free_reply_to"] is True
+    assert res["agents"]["metadata"]["phishing_probability"] <= settings.TRUSTED_META_CEILING
+    assert res["agents"]["metadata"] == off["agents"]["metadata"]
+    assert res["fused_score"] == off["fused_score"] and res["verdict"] == off["verdict"] == "safe"
+    # A signed sender that is not on the allowlist is still concerned.
+    other = (
+        "dkim=pass header.i=@unknownco.example; spf=pass smtp.mailfrom=unknownco.example; "
+        "dmarc=pass header.from=unknownco.example"
+    )
+    res = post(client, raw_email_b64=eml(auth=other, reply_to="team.billing@gmail.com"))
+    assert res["trust_path"] == "crypto_verified"
+    assert res["agents"]["metadata"]["phishing_probability"] >= settings.FREE_REPLY_TO_WEIGHT
+
+
 # EXTRA_BRANDS
 EXTRA_IMPOSTORS = {
     "URSSAF <contact@cotisations-info.example>": "urssaf",

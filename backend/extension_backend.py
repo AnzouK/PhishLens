@@ -1244,7 +1244,10 @@ async def analyse(request: Request, req: AnalyseRequest):
     if settings.FREE_REPLY_TO_RULE:
         free_reply = candidate_rules.free_reply_to(headers)
         found.shown["free_reply_to"] = free_reply
-        if free_reply and text_used and s.p_text >= CRYPTO_LINK_TEXT_MIN:
+        # Not for a trusted sender: its sender score was capped above
+        # (TRUSTED_META_CEILING) so that header signs do not count
+        # against a signed, allowlisted domain, and this is one of them.
+        if free_reply and text_used and s.p_text >= CRYPTO_LINK_TEXT_MIN and not who.trusted_sender:
             s.p_meta = min(1.0, s.p_meta + settings.FREE_REPLY_TO_WEIGHT)
     if qr_links is not None:
         found.shown["inline_qr_urls"] = qr_links
