@@ -22,6 +22,8 @@ from known_domains import (
     BRAND_HOME_CCTLDS,
     BRANDS,
     EXTRA_BRANDS,
+    HIGH_ABUSE_TLDS,
+    SUSPICIOUS_TLDS,
     WELL_KNOWN,
 )
 from trusted_domains import TRUSTED_DOMAINS
@@ -230,10 +232,13 @@ _BAIT_WORDS = frozenset(
         "verify",
         # French, without accents as in a domain name.
         "colis",
+        "commande",
         "compte",
         "facture",
+        "gouv",
         "livraison",
         "paiement",
+        "remboursement",
         "securite",
         "suivi",
     ]
@@ -311,6 +316,15 @@ _ORDINARY_NAMES = frozenset(
 # How many bait words may stand around a name ("secure-login", not a
 # whole sentence).
 _MAX_BAIT_WORDS = 3
+# What impostors add to a name and its bait word to make one more domain:
+# a number ("apple-id-2026", "amazon-verify-01") or a country
+# ("amazon-support-fr"). Neither is a bait word: "apple-fr" or
+# "steam-2026" alone show nothing. Codes that are also English words
+# (it, be, at, us, in) are left out, for "apple-it-support".
+_COUNTRY_TOKENS = frozenset(
+    ["fr", "uk", "de", "es", "pt", "nl", "ch", "lu", "ie", "ng", "ca", "jp", "eu"]
+)
+_MAX_FILLER_TOKENS = 2
 
 
 def _one_edit_apart(a: str, b: str) -> bool:
@@ -360,18 +374,30 @@ def _between_bait_words(joined: str, glued: str) -> bool:
     return False
 
 
-def _label_shows(label: str, name: str) -> bool:
+def _label_shows(label: str, name: str, tld: str = "") -> bool:
     """Return True when the label is the brand name or has it as a whole
-    part ("paypal", "paypal-secure", "pay-pal" for "paypal"). A name that
-    is an ordinary word needs bait words as its other parts
-    (_ORDINARY_NAMES)."""
+    part ("paypal", "paypal-secure", "pay-pal" for "paypal").
+
+    A name that is an ordinary word (_ORDINARY_NAMES) needs more: at
+    least one bait word among its other parts, which may also hold a
+    number or a country ("apple-id-2026", "amazon-support-fr"), and
+    nothing else ("apple-valley-services" is a place). Alone, it only
+    counts on a cheap top-level domain: "apple.top" and "impots.site"
+    are not an orchard or a tax adviser, "apple.example" may be.
+    """
     parts = re.split(r"[^a-z0-9]+", label)
     if name in _ORDINARY_NAMES:
+        if name not in parts:
+            return False
         others = [p for p in parts if p and p != name]
+        if not others:
+            return tld in HIGH_ABUSE_TLDS or tld in SUSPICIOUS_TLDS
+        bait = [p for p in others if p in _BAIT_WORDS]
+        filler = [p for p in others if p not in _BAIT_WORDS]
         return (
-            name in parts
-            and 1 <= len(others) <= _MAX_BAIT_WORDS
-            and all(p in _BAIT_WORDS for p in others)
+            1 <= len(bait) <= _MAX_BAIT_WORDS
+            and len(filler) <= _MAX_FILLER_TOKENS
+            and all(p.isdigit() or p in _COUNTRY_TOKENS for p in filler)
         )
     return name in parts or label.replace("-", "") == name.replace("-", "")
 
@@ -404,9 +430,9 @@ def brand_in_domain(domain: str) -> str | None:
     give "paypal"; a name of six letters or more also matches one edit
     away ("paypall", "micorsoft") unless an ordinary word is that close
     (_NEVER_MISSPELT), and a name that is itself an ordinary word only
-    counts next to bait words (_ORDINARY_NAMES). Only the organisational
-    label is read,
-    never a subdomain. A domain that belongs to any brand, a WELL_KNOWN or
+    counts next to bait words or alone on a cheap top-level domain
+    (_ORDINARY_NAMES, _label_shows). Only the organisational label is
+    read, never a subdomain. A domain that belongs to any brand, a WELL_KNOWN or
     allowlisted one, and those of IMPERSONATION_DOMAIN_ALLOW are left
     alone. Used when IMPERSONATION_DOMAIN_RULE is on.
     """
@@ -418,12 +444,15 @@ def brand_in_domain(domain: str) -> str | None:
     if any(_brand_owns(domains, org, brand) for brand, domains in _brands().items()):
         return None
     label = org.partition(".")[0]
+    tld = org.rsplit(".", 1)[-1]
     # The exact name first, so "paypal-secure" is PayPal before it is a
     # misspelling of anything else.
-    for claims in (_label_shows, _label_resembles):
-        for brand, names in _domain_names().items():
-            if any(claims(label, name) for name in names):
-                return brand
+    for brand, names in _domain_names().items():
+        if any(_label_shows(label, name, tld) for name in names):
+            return brand
+    for brand, names in _domain_names().items():
+        if any(_label_resembles(label, name) for name in names):
+            return brand
     return None
 
 

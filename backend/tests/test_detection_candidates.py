@@ -201,6 +201,16 @@ ORDINARY_HONEST = [
     "correos.cl",  # the post of Chile
     "leclerc-avocats.example",
     "garage-leclerc.example",
+    # A number or a country is not a bait word, and does not excuse
+    # another word next to the name.
+    "apple-fr.example",
+    "steam-2026.example",
+    "apple-valley-2026.example",
+    "apple-it-support.example",  # "it" is a word before it is a country
+    "amazon-support-fr-01-02-03.example",
+    # The bare name anywhere else than on a cheap top-level domain.
+    "zoom.example",
+    "leclerc.cl",
 ]
 ORDINARY_IMPOSTORS = {
     "apple-id.example": "apple",
@@ -218,6 +228,21 @@ ORDINARY_IMPOSTORS = {
     "impots-paiement.example": "impots",
     "correos-suivi.example": "correos",
     "leclerc-client.example": "leclerc",
+    # A number or a country next to the bait word.
+    "apple-id-2026.example": "apple",
+    "amazon-verify-01.example": "amazon",
+    "amazon-support-fr.example": "amazon",
+    "fr-amazon-support-2026.example": "amazon",
+    # French bait words.
+    "impots-gouv.example": "impots",
+    "impots-remboursement.example": "impots",
+    "leclerc-commande.example": "leclerc",
+    # The bare name on a cheap top-level domain.
+    "apple.top": "apple",
+    "amazon.xyz": "amazon",
+    "impots.site": "impots",
+    "outlook.top": "outlook",
+    "steam.tk": "steam",
 }
 
 
