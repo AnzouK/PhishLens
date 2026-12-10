@@ -599,6 +599,24 @@ def test_punctuation_or_the_sites_own_name_do_not_make_a_sentence_of_an_address(
     assert cr.deceptive_links([(text, evil)]).decides == (evil,)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://paypal.com:443/x",
+        "https://www.paypal.com@evil.example/",
+        "paypal.com:443",
+        "\uff50\uff41\uff59\uff50\uff41\uff4c\uff0e\uff43\uff4f\uff4d",  # full-width letters
+        "\u0440\u0430ypal.com",  # Cyrillic "ra" for "pa"
+        "paypal\u2024com",  # a one-dot leader for the dot
+    ],
+)
+def test_an_address_in_one_piece_or_in_look_alike_letters_is_still_an_address(text):
+    evil = "https://evil.example/x"
+    assert cr.shown_site(text) == ("paypal.com", True)
+    assert cr.deceptive_links([(text, evil)]).decides == (evil,)
+    assert cr.deceptive_links([(text, "https://www.paypal.com/signin")]).decides == ()
+
+
 def test_an_unknown_address_with_punctuation_around_it_is_still_read():
     assert cr.shown_site("www.shop.example.") == ("shop.example", True)
     assert cr.shown_site("(shop.example)") == ("shop.example", True)

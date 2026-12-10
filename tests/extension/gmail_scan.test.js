@@ -241,6 +241,13 @@ test("file names and links the server leaves alone do not take the lure's place"
     assert.notEqual(PL.linkTextsOf(view.querySelector(".a3s"))[0].text, "www.paypal.com");
 });
 
+test("a link text in full-width letters is sent as the address it shows", () => {
+    const { PL, view, doc } = page([{ email: "a@b.example" }]);
+    link(view, "\uff50\uff41\uff59\uff50\uff41\uff4c\uff0e\uff43\uff4f\uff4d", "https://evil.example/x", doc);
+    const texts = PL.linkTextsOf(view.querySelector(".a3s"));
+    assert.deepEqual({ ...texts[0] }, { text: "paypal.com", url: "https://evil.example/x" });
+});
+
 test("the same text over the same host is sent once", () => {
     const { PL, view, doc } = page([{ email: "a@b.example" }]);
     for (let i = 0; i < 30; i++) link(view, "site.example", `https://evil.example/${i}`, doc);

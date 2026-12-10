@@ -46,7 +46,13 @@ from link_alignment import (
     link_host,
     well_known_link,
 )
-from sender_trust import _brand_owns, _brands, brand_in_domain, is_trusted_domain
+from sender_trust import (
+    _CONFUSABLES,
+    _brand_owns,
+    _brands,
+    brand_in_domain,
+    is_trusted_domain,
+)
 from structured_agents import _has_userinfo, _lookalike_host
 from unicode_text import without_invisible
 
@@ -341,9 +347,13 @@ def _owned_by_a_brand(org: str) -> bool:
 
 
 def link_text(text: Any) -> str:
-    """A link's text as it is read: invisible characters removed, spaces
-    collapsed, lower case, THEN cut to MAX_LINK_TEXT_CHARS."""
+    """A link's text as it is read: invisible characters removed, letters
+    of other alphabets that look like Latin ones and full-width forms
+    read as the letters they show (the folding of the display-name
+    check), spaces collapsed, lower case, THEN cut to
+    MAX_LINK_TEXT_CHARS."""
     text = without_invisible(str(text or "")[:MAX_RAW_LINK_TEXT_CHARS])
+    text = unicodedata.normalize("NFKC", text).translate(_CONFUSABLES)
     return " ".join(text.split())[:MAX_LINK_TEXT_CHARS].lower()
 
 
@@ -382,7 +392,10 @@ def shown_site(text: str) -> tuple[str, bool]:
             rest = text[: found.start()] + " " + re.sub(r"^[/?#]\S*", "", text[found.end() :])
             label = org.split(".")[0]
             own_words = {label, label.replace("-", ""), *label.split("-"), "www", "http", "https"}
-            return org, set(re.findall(r"[a-z0-9]+", rest)) <= own_words
+            # So is a text in one piece, whatever is glued to the name:
+            # "paypal.com:443/x", "https://www.paypal.com@host/".
+            one_piece = " " not in bare
+            return org, one_piece or set(re.findall(r"[a-z0-9]+", rest)) <= own_words
     return "", False
 
 

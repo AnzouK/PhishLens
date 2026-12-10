@@ -538,7 +538,10 @@ PL.linkTextsOf = function linkTextsOf(el, senderEmail = "") {
     const sender = String(senderEmail || "").split("@").pop().toLowerCase().replace(/^www\./, "");
     const anchors = el ? el.querySelectorAll("a") : [];
     for (let i = 0; i < anchors.length && i < 2000 && first.length < MAX_LINK_TEXTS; i++) {
-        const text = PL.withoutInvisible(anchors[i].textContent || "").replace(/\s+/g, " ").trim().slice(0, MAX_LINK_TEXT_CHARS);
+        // Compatibility form first: full-width letters and dots read as
+        // the plain ones they show, as the server reads them.
+        const text = PL.withoutInvisible((anchors[i].textContent || "").slice(0, 20000).normalize("NFKC"))
+            .replace(/\s+/g, " ").trim().slice(0, MAX_LINK_TEXT_CHARS);
         if (text.length < 4 || !text.includes(".")) continue;
         const href = linkHref(anchors[i]);
         if (!/^https?:\/\//i.test(href)) continue;
