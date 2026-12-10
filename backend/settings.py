@@ -276,11 +276,13 @@ TEXT_HEAD_TOKENS, TEXT_TAIL_TOKENS = 192, 64
 # its risk and what to measure are in the table of docs/operations.md
 # ("Detection candidates"), the reference; one line here says where the
 # rule lives.
-# A link on a top-level domain of HIGH_ABUSE_TLDS, none to the sender, a second sign (fusion.py).
+# A link on a top-level domain of HIGH_ABUSE_TLDS and a second sign, sender not proven (fusion.py).
 HIGH_ABUSE_TLD_RULE = _on("HIGH_ABUSE_TLD_RULE")
-# A brand in a LINK's domain decides by itself (candidate_rules.brand_in_links).
+# Text score from which a word of a sign-in page in such a link counts as that second sign.
+ABUSE_TLD_TEXT_MIN = 0.3
+# A brand in a LINK's domain; a signed sender needs a second sign (candidate_rules.brand_links).
 BRAND_IN_LINK_RULE = _on("BRAND_IN_LINK_RULE")
-# So does a link shown as one address that opens another (candidate_rules.deceptive_link_texts).
+# A link shown as one address that opens another (candidate_rules.deceptive_links).
 DECEPTIVE_LINK_TEXT_RULE = _on("DECEPTIVE_LINK_TEXT_RULE")
 # QR codes in the inline images of a .eml (candidate_rules.inline_qr_urls).
 INLINE_QR_RULE = _on("INLINE_QR_RULE")

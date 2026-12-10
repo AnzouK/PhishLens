@@ -19,6 +19,8 @@ import binascii
 import logging
 import re
 import time
+import unicodedata
+from dataclasses import dataclass
 from email import message_from_bytes, policy
 from email.header import decode_header, make_header
 from typing import Any
@@ -31,13 +33,20 @@ from known_domains import (
     FREE_MAIL_DOMAINS,
     HIGH_ABUSE_TLDS,
     REDIRECT_HOSTS,
+    SUSPICIOUS_TLDS,
     USER_PAGE_HOSTS,
     WELL_KNOWN,
 )
-from link_alignment import TRACKING, ip_host, link_host, well_known_link
-from sender_trust import _brand_owns, _brands, brand_in_domain
-from settings import URL_OVERRIDE_RULE_MIN
-from structured_agents import url_heuristic
+from link_alignment import (
+    TRACKING,
+    authority_of,
+    browser_url,
+    ip_host,
+    link_host,
+    well_known_link,
+)
+from sender_trust import _brand_owns, _brands, brand_in_domain, is_trusted_domain
+from structured_agents import _has_userinfo, _lookalike_host
 from unicode_text import without_invisible
 
 logger = logging.getLogger("phishlens.candidates")
@@ -51,47 +60,78 @@ def _tld(host: str) -> str:
     return host.rsplit(".", 1)[-1] if "." in host else ""
 
 
-# HIGH_ABUSE_TLD_RULE
-# What a page that asks for a password is usually called, in the host or
-# the path of its address.
+# Signs the three link rules below read in a link's own address.
+# What a page that asks for a password is usually called.
 _CREDENTIAL_WORDS_RE = re.compile(
     r"log-?in|sign-?in|verif|account|compte|password|secur|confirm|update|billing|wallet",
     re.IGNORECASE,
 )
 
 
+def _after_host(url: str) -> str:
+    """The path, query and fragment of an address, as the browser reads it."""
+    rest = browser_url(url).split("://", 1)[-1]
+    return rest[len(authority_of(rest)) :]
+
+
+def credential_words(url: str, host: bool = True) -> bool:
+    """Return True when the address holds a word of a sign-in page: in the
+    whole address, or after the host only (`host=False`)."""
+    return bool(
+        _CREDENTIAL_WORDS_RE.search(
+            browser_url(url).split("://", 1)[-1] if host else _after_host(url)
+        )
+    )
+
+
+def cheap_domain(url: str) -> bool:
+    """Return True for a link on a top-level domain of HIGH_ABUSE_TLDS or
+    SUSPICIOUS_TLDS, known sites aside."""
+    tld = _tld(link_host(url))
+    return (tld in HIGH_ABUSE_TLDS or tld in SUSPICIOUS_TLDS) and not well_known_link(url)
+
+
+# HIGH_ABUSE_TLD_RULE
 def abuse_tld_links(urls: list[str]) -> list[str]:
     """The links on a top-level domain of HIGH_ABUSE_TLDS, known sites aside."""
     return [u for u in urls if _tld(link_host(u)) in HIGH_ABUSE_TLDS and not well_known_link(u)]
 
 
-def high_abuse_tld(urls: list[str], aligned: int) -> bool:
-    """Return True when a link is on a top-level domain of HIGH_ABUSE_TLDS
-    and no link goes to the sender's own domain (`aligned`, from
-    link_profile).
+def high_abuse_tld(urls: list[str]) -> bool:
+    """Return True when a link is on a top-level domain of HIGH_ABUSE_TLDS.
 
-    A shop or a newsletter on .shop or .online links to itself, so it is
-    left alone, whether its mail is signed or not. The caller also asks
-    for an unproven sender and for a second sign (fusion.decide_email).
+    The rule only runs for a sender nothing proves, and a link to that
+    sender's domain does not switch it off: the From: of such a mail is
+    whatever its author wrote, so "From: info@lure.top" over a link to
+    lure.top, or one more link to the domain the From: borrows, would
+    do it. The domain never decides alone; the caller asks for a second
+    sign (fusion.decide_email), so a newsletter on .online that links to
+    itself and shows none is left alone.
     """
-    return not aligned and bool(abuse_tld_links(urls))
+    return bool(abuse_tld_links(urls))
 
 
 def high_abuse_backed(urls: list[str]) -> bool:
-    """Return True when a link on such a domain carries a second sign in
-    its own address: a brand it does not own, a word of a sign-in page,
-    or a concrete rule sign (plain http, "@", punycode: the rule score an
-    attachment's links need, URL_OVERRIDE_RULE_MIN).
+    """Return True when a link on such a domain carries, in its own
+    address, a sign that real links do not: the name of a brand that
+    does not own the domain, a "name@" part before the host, or a host
+    in punycode or with letters of another script.
 
-    Read in the address alone, so it holds for a link hidden behind a
-    button as well as for one written out. The trained link model only
-    scores the written ones.
+    Plain http and one word of a sign-in page are not such signs: a
+    person who shares https://ma-boutique.shop/compte or
+    http://site.pro/a shows both (high_abuse_credential).
     """
-    links = abuse_tld_links(urls)
-    for u in links:
-        if brand_in_domain(link_host(u)) or _CREDENTIAL_WORDS_RE.search(u.split("://", 1)[-1]):
+    for u in abuse_tld_links(urls):
+        host = link_host(u)
+        if brand_in_domain(host) or _has_userinfo(u) or _lookalike_host(host):
             return True
-    return bool(links) and url_heuristic(links, shorteners=False) >= URL_OVERRIDE_RULE_MIN
+    return False
+
+
+def high_abuse_credential(urls: list[str]) -> bool:
+    """Return True when a link on such a domain holds a word of a sign-in
+    page. It counts with wording of settings.ABUSE_TLD_TEXT_MIN (fusion.py)."""
+    return any(credential_words(u) for u in abuse_tld_links(urls))
 
 
 def sender_org(from_header: str) -> str:
@@ -105,21 +145,43 @@ def not_to(urls: list[str], own: str) -> list[str]:
 
 
 # BRAND_IN_LINK_RULE
-def brand_in_links(urls: list[str]) -> str | None:
-    """Return the brand a link's domain shows without belonging to it.
+def brand_links(urls: list[str]) -> list[tuple[str, str]]:
+    """The (brand, link) of each link whose domain shows a brand without
+    belonging to it.
 
     sender_trust.brand_in_domain already leaves the brands' own domains,
-    WELL_KNOWN and the allowlist alone. Click-tracking domains and links
-    to a known site are skipped here as well.
+    WELL_KNOWN and the allowlist alone, and asks a name that is also an
+    ordinary word ("apple", "outlook") for a bait word next to it.
+    Click-tracking domains and links to a known site are skipped here as
+    well.
     """
+    found: list[tuple[str, str]] = []
     for u in urls:
         host = link_host(u)
         if not host or ip_host(host) or well_known_link(u) or org_domain(host) in TRACKING:
             continue
         brand = brand_in_domain(host)
         if brand:
-            return brand
-    return None
+            found.append((brand, u))
+    return found
+
+
+def brand_in_links(urls: list[str]) -> str | None:
+    """Return the first brand a link's domain shows without belonging to it."""
+    found = brand_links(urls)
+    return found[0][0] if found else None
+
+
+def brand_link_backed(urls: list[str]) -> bool:
+    """Return True when such a link has a second sign in its address: a
+    word of a sign-in page after the host, or a cheap top-level domain.
+
+    Asked for on the two signed paths (fusion.decide_email), where a
+    newsletter that cites a third party called apple-service.example or
+    paypay.example is otherwise taken for a lure. The host is not read
+    for the word: the brand in it is the first sign already.
+    """
+    return any(credential_words(u, host=False) or cheap_domain(u) for _b, u in brand_links(urls))
 
 
 # DECEPTIVE_LINK_TEXT_RULE
@@ -132,29 +194,187 @@ _ADDRESS_TEXT_RE = re.compile(
 _DOMAIN_IN_TEXT_RE = re.compile(r"(?<![\w@.-])(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?![\w-])")
 MAX_LINK_TEXTS = 20
 MAX_LINK_TEXT_CHARS = 200
+# Characters of one link text that are cleaned before the cut above, so
+# that invisible characters or spaces put in front of a name cannot push
+# it out of the part that is read.
+MAX_RAW_LINK_TEXT_CHARS = 20_000
+
+# "report.pdf", "app.py", "README.md", "Node.js": a link's text is very
+# often the name of a file, which reads like a domain name. Without
+# "http(s)://" or "www." in front, a name that ends with one of these is
+# a file. The list is the shared ones of the attachment rules plus the
+# usual extensions of code and media.
+_CODE_AND_MEDIA_EXTS = frozenset(
+    [
+        "c",
+        "cpp",
+        "cs",
+        "css",
+        "go",
+        "h",
+        "hpp",
+        "java",
+        "json",
+        "jsx",
+        "kt",
+        "lua",
+        "php",
+        "rb",
+        "scss",
+        "sql",
+        "swift",
+        "toml",
+        "ts",
+        "tsx",
+        "xml",
+        "yaml",
+        "yml",
+        "ipynb",
+        "conf",
+        "cfg",
+        "ini",
+        "log",
+        "bak",
+        "tmp",
+        "dat",
+        "bin",
+        "py",
+        "sh",
+        "md",
+        "rs",
+        "cc",
+        "aac",
+        "avi",
+        "bmp",
+        "flac",
+        "heic",
+        "ico",
+        "m4a",
+        "mkv",
+        "mov",
+        "mpg",
+        "mpeg",
+        "ogg",
+        "psd",
+        "tif",
+        "tiff",
+        "wav",
+        "webm",
+        "webp",
+        "wmv",
+        "odt",
+        "ods",
+        "odp",
+        "epub",
+        "tex",
+        "key",
+    ]
+)
+# Extensions that are also top-level domains, decided one by one.
+# Kept as DOMAINS, because real sites and lures are written that way far
+# more often than files: .com (also an old DOS program), .app (also a
+# macOS bundle), .io and .ai (github.io, claude.ai), .pl (Poland before
+# Perl), .so (notion.so before a shared library), .ps, .ws, .pm, .cab,
+# .website. Read as FILES when written bare: .zip and .mov (archives and
+# videos by the million; a lure on those two is written with https://
+# to be clicked), .py, .sh, .md, .rs, .cc (code in developers' mail; the
+# sites of Paraguay, Saint Helena, Moldova, Serbia and the Cocos Islands
+# are not what this server's readers are shown). With "https://" or
+# "www." in front every one of them is an address again.
+_EXTS_KEPT_AS_DOMAINS = frozenset(
+    ["com", "app", "io", "ai", "pl", "so", "ps", "ws", "pm", "cab", "website"]
+)
+
+
+def _file_name_exts() -> frozenset[str]:
+    # Imported here: only this rule needs the archive module.
+    import archive_analysis as aa
+
+    shared = (
+        aa.DOCUMENT_EXTS
+        | aa.ARCHIVE_EXTS
+        | aa.EXECUTABLE_EXTS
+        | aa.SCRIPT_EXTS
+        | aa.SHORTCUT_EXTS
+        | aa.DISK_IMAGE_EXTS
+    )
+    # Only what the two patterns above can take for a top-level domain:
+    # letters, two or more.
+    return frozenset(
+        e
+        for e in (shared | _CODE_AND_MEDIA_EXTS) - _EXTS_KEPT_AS_DOMAINS
+        if e.isalpha() and len(e) >= 2
+    )
+
+
+FILE_NAME_EXTS = _file_name_exts()
+
+# A short instruction to sign in, in English and French without accents:
+# "Sign in at paypal.com", "Connectez-vous sur ameli.fr", "Confirm your
+# account on paypal.com". The verbs of the second group are also nouns
+# ("the latest update from microsoft.com"), so they need "your" after.
+_LOGIN_PHRASE_RE = re.compile(
+    r"\b(?:sign[ -]?in|log[ -]?in|log[ -]?on|connectez|connecter|connexion|identifiez|identifier"
+    r"|(?:verify|confirm|update|unlock|restore|reactivate|validate|secure"
+    r"|verifiez|confirmez|mettez a jour|debloquez|reactivez|validez|securisez)"
+    r" (?:your|my|votre|vos|mon|ma|mes)"
+    r"|(?:access|accedez a) (?:your|my|votre|vos|mon|ma|mes))\b"
+)
+MAX_LOGIN_PHRASE_WORDS = 8
 
 
 def _owned_by_a_brand(org: str) -> bool:
     return org in WELL_KNOWN or any(_brand_owns(d, org, b) for b, d in _brands().items())
 
 
-def shown_domain(text: str) -> str:
-    """Return the organisational domain a link's visible text shows, or "".
+def link_text(text: Any) -> str:
+    """A link's text as it is read: invisible characters removed, spaces
+    collapsed, lower case, THEN cut to MAX_LINK_TEXT_CHARS."""
+    text = without_invisible(str(text or "")[:MAX_RAW_LINK_TEXT_CHARS])
+    return " ".join(text.split())[:MAX_LINK_TEXT_CHARS].lower()
 
-    A text that is an address counts whatever the domain. Inside a longer
-    text only the domain of a known brand or site counts: "version 2.0"
-    or "file.name" in a sentence are not addresses.
+
+def _file_name(name: str) -> bool:
+    """True for "report.pdf" or "node.js"; never for a name behind "www."."""
+    return not name.startswith("www.") and name.rsplit(".", 1)[-1] in FILE_NAME_EXTS
+
+
+def shown_site(text: str) -> tuple[str, bool]:
+    """Return the organisational domain a link's visible text shows, and
+    whether the text is nothing but that address; ("", False) for none.
+
+    A text that is an address counts whatever the domain, a file name
+    aside (FILE_NAME_EXTS). Inside a longer text only the domain of a
+    known brand or site counts: "version 2.0" or "file.name" in a
+    sentence are not addresses.
     """
-    text = " ".join(without_invisible(str(text or ""))[:MAX_LINK_TEXT_CHARS].split()).lower()
+    text = link_text(text)
     if not text:
-        return ""
+        return "", False
     if _ADDRESS_TEXT_RE.match(text):
-        return org_domain(link_host(text))
+        host = link_host(text)
+        if not text.startswith(("http://", "https://")) and _file_name(host):
+            return "", False
+        return org_domain(host), True
     for name in _DOMAIN_IN_TEXT_RE.findall(text)[:5]:
+        if _file_name(name):
+            continue
         org = org_domain(name)
         if _owned_by_a_brand(org):
-            return org
-    return ""
+            return org, False
+    return "", False
+
+
+def shown_domain(text: str) -> str:
+    """The organisational domain a link's visible text shows, or ""."""
+    return shown_site(text)[0]
+
+
+def login_phrase(text: str) -> bool:
+    """Return True for a short instruction to sign in (_LOGIN_PHRASE_RE)."""
+    text = link_text(text)
+    folded = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return len(folded.split()) <= MAX_LOGIN_PHRASE_WORDS and bool(_LOGIN_PHRASE_RE.search(folded))
 
 
 def _same_owner(a: str, b: str) -> bool:
@@ -162,48 +382,114 @@ def _same_owner(a: str, b: str) -> bool:
     return any(_brand_owns(d, a, n) and _brand_owns(d, b, n) for n, d in _brands().items())
 
 
-def deceptive_link_texts(pairs: list[tuple[str, str]], own: str = "") -> list[str]:
-    """Return the targets of the links whose text shows another site.
+def mismatch(text: str, url: str) -> tuple[str, bool] | None:
+    """Return (shown domain, text is only an address) when a link's text
+    shows one site and its target is on another, None otherwise.
 
-    `pairs` are (visible text, target). A link counts when its text shows
-    a domain and the target is on another organisational domain. Targets
-    that say nothing about where the reader ends up are left alone: click
-    tracking (TRACKING), the redirect hosts of large sites and links to a
-    known site, which is where real mail written by hand usually differs
-    ("apple.com" over a link to support.apple.com is the same domain
-    anyway).
-
-    With `own`, the organisational domain of a sender that is proven,
-    the links that show that domain or open it are left alone too: a
-    signed shop that writes its own address over a click tracker nobody
-    listed is not passing for someone else.
+    Targets that say nothing about where the reader ends up are left
+    alone: click tracking (TRACKING), the redirect hosts of large sites
+    and links to a known site, which is where real mail written by hand
+    usually differs ("apple.com" over a link to support.apple.com is the
+    same domain anyway).
     """
-    found: list[str] = []
+    if not url.lower().startswith(("http://", "https://")):
+        return None
+    shown, whole = shown_site(text)
+    if not shown:
+        return None
+    host = link_host(url)
+    target = org_domain(host)
+    if not target or target == shown or _same_owner(shown, target):
+        return None
+    if target in TRACKING or _on_host(host, REDIRECT_HOSTS) or well_known_link(url):
+        return None
+    return shown, whole
+
+
+@dataclass(frozen=True)
+class Deceptive:
+    """The targets of the links whose text shows another site.
+
+    `decides`: those that are a sign by themselves. `with_wording`: those
+    that need wording that looks like phishing as well (fusion.py)."""
+
+    decides: tuple[str, ...] = ()
+    with_wording: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.decides or self.with_wording)
+
+
+def deceptive_links(pairs: list[tuple[str, str]], own: str = "", proven: bool = False) -> Deceptive:
+    """Sort the links whose text shows another site (see mismatch).
+
+    `pairs` are (visible text, target). A link DECIDES when
+    - its whole text is an address ("www.paypal.com" over evil.example);
+    - or the address stands inside a sentence, which only counts for a
+      known brand or site (shown_site), and one more sign is there: a
+      word of a sign-in page in the target, a target on a cheap
+      top-level domain, or a sentence that is a short instruction to
+      sign in (login_phrase).
+    A brand's address inside any other sentence ("Why paypal.com changed
+    its fees", "Save at amazon.com") is how articles and offers are
+    written: it only counts WITH WORDING that looks like phishing.
+
+    `own` is the organisational domain of the From: address, for the
+    links that show that very domain: a shop that writes its own address
+    over a click tracker nobody listed is not passing for someone else.
+    - `proven` (a signed path): those links are left alone. A link that
+      shows ANOTHER site and opens the sender's own domain is not: a
+      signed sender that writes "https://www.paypal.com/signin" over a
+      page of its own is the lure itself.
+    - not proven: the From: is whatever the author wrote. If it borrows
+      the domain of a brand, a known site or an allowlisted sender,
+      showing that domain is the lure ("From: paypal.com", "paypal.com"
+      over evil.example) and nothing is left alone. For any other
+      domain the link no longer decides by its text; it still does with
+      a word of a sign-in page in the target or a cheap top-level
+      domain, and counts with wording otherwise.
+    """
+    decides: list[str] = []
+    with_wording: list[str] = []
     for text, url in pairs[: MAX_LINK_TEXTS * 10]:
-        shown = shown_domain(text)
-        if not shown or not url.lower().startswith(("http://", "https://")):
+        found = mismatch(text, url)
+        if not found:
             continue
-        host = link_host(url)
-        target = org_domain(host)
-        if not target or target == shown or _same_owner(shown, target):
-            continue
-        if target in TRACKING or _on_host(host, REDIRECT_HOSTS) or well_known_link(url):
-            continue
-        if own and own in (shown, target):
-            continue
-        if url not in found:
-            found.append(url)
-    return found
+        shown, whole = found
+        in_address = credential_words(url) or cheap_domain(url)
+        if own and own == shown:
+            if proven:
+                continue
+            if _owned_by_a_brand(own) or is_trusted_domain(own):
+                own_claim = False
+            else:
+                own_claim, whole = True, False
+        else:
+            own_claim = False
+        if not whole and not own_claim and login_phrase(text):
+            in_address = True
+        into = decides if whole or in_address else with_wording
+        if url not in decides and url not in with_wording:
+            into.append(url)
+    return Deceptive(tuple(decides), tuple(with_wording))
+
+
+def deceptive_link_texts(pairs: list[tuple[str, str]], own: str = "") -> list[str]:
+    """Every target whose link text shows another site, whatever it needs
+    to count; with `own`, for a sender that is proven."""
+    found = deceptive_links(pairs, own, proven=bool(own))
+    return [*found.decides, *found.with_wording]
 
 
 def client_link_texts(sent: Any) -> list[tuple[str, str]]:
     """The (text, target) pairs of client_context.link_texts, cut to size.
 
     The client is untrusted: anything that is not a pair of strings with
-    an http(s) target is dropped.
+    an http(s) target is dropped. Only the pairs that show another site
+    count towards MAX_LINK_TEXTS (mismatch).
     """
     pairs: list[tuple[str, str]] = []
-    for item in sent if isinstance(sent, list) else []:
+    for item in (sent if isinstance(sent, list) else [])[: MAX_LINK_TEXTS * 10]:
         if len(pairs) >= MAX_LINK_TEXTS:
             break
         if not isinstance(item, dict):
@@ -211,8 +497,9 @@ def client_link_texts(sent: Any) -> list[tuple[str, str]]:
         text, url = item.get("text"), item.get("url")
         if isinstance(text, str) and isinstance(url, str):
             url = absolute_http(url)
-            if url:
-                pairs.append((text[:MAX_LINK_TEXT_CHARS], url))
+            text = link_text(text)
+            if url and mismatch(text, url):
+                pairs.append((text, url))
     return pairs
 
 
@@ -330,16 +617,32 @@ def _html_sources(msg) -> list[str]:
 
 
 def eml_link_texts(raw_bytes: bytes) -> list[tuple[str, str]]:
-    """The (text, target) pairs of the links of a .eml whose text shows a domain."""
+    """The (text, target) pairs of the links of a .eml whose text shows
+    another site than their target (mismatch).
+
+    Links whose text is their own address, file names and plain words
+    are not kept, so that two hundred honest links in front of the lure
+    do not fill the list. The work is capped all the same: 5,000 links
+    per HTML part and _MAX_PARSED characters of link text in all.
+    """
     pairs: list[tuple[str, str]] = []
+    budget = _MAX_PARSED
     for src in _html_sources(_message(raw_bytes)):
         soup = BeautifulSoup(without_inline_data(src)[:_MAX_PARSED], "html.parser")
         for tag in soup.find_all("a", limit=5000):
             url = absolute_http(tag.get("href") or "")
             if not url:
                 continue
-            text = tag.get_text(" ", strip=True)[:MAX_LINK_TEXT_CHARS]
-            if "." in text and shown_domain(text):
+            raw = tag.get_text(" ", strip=True)
+            budget -= len(raw)
+            if budget < 0:
+                return pairs
+            if "." not in raw:
+                continue
+            # Cleaned first, cut after: zero-width characters in front of
+            # "paypal.com" must not push it past the cut.
+            text = link_text(raw)
+            if mismatch(text, url):
                 pairs.append((text, url))
                 if len(pairs) >= MAX_LINK_TEXTS * 10:
                     return pairs

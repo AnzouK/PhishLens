@@ -69,6 +69,14 @@ backend share one version number.
   that a link behind a button never gets; small QR codes; encoded and
   reordered attachment names; brand names that are ordinary words):
   that table is the reference for what each one does now.
+  A third round did the same, still before any was switched on: a file
+  name as a link's text is not an address, a brand's address inside an
+  ordinary sentence no longer decides alone, a signed sender that shows
+  a brand's address over its own page is caught, a brand in a link
+  needs a second sign from a signed sender, and a link on a cheap
+  top-level domain needs more than plain http or one word such as
+  `login`, while a link to an unproven sender's own domain no longer
+  switches that rule off.
 - `URL_AGENT_V2` (off): a second URL agent that scores every link of an
   email, those behind a button included, where the first only scores
   links written in the text. It needs a model file that is not

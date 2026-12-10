@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from settings import (
+    ABUSE_TLD_TEXT_MIN,
     ATTACHMENT_FEATURE_BONUS_MAX,
     ATTACHMENT_THRESHOLD,
     ATTACHMENT_TRUSTED_TEXT_FACTOR,
@@ -56,7 +57,8 @@ FORCING_SIGNS = (
 # nothing proves the sender, and the two signed ones, where the caller
 # only counts the links that do not go to the sender's own domain. Never
 # trusted_sender nor outlook_internal.
-_LINK_SIGN_PATHS = frozenset({"default", "gmail_inbox_soft", "crypto_verified", "dmarc_verified"})
+_SIGNED_PATHS = frozenset({"crypto_verified", "dmarc_verified"})
+_LINK_SIGN_PATHS = frozenset({"default", "gmail_inbox_soft"}) | _SIGNED_PATHS
 # Which paths each of those signs can force, when its setting is on.
 CANDIDATE_SIGNS: dict[str, tuple[str, frozenset[str]]] = {
     "HIGH_ABUSE_TLD_RULE": ("high_abuse_tld", frozenset({"default"})),
@@ -216,8 +218,12 @@ def decide_email(
     cloud_file_link: bool = False,
     high_abuse_tld: bool = False,
     high_abuse_backed: bool = False,
+    high_abuse_credential: bool = False,
+    high_abuse_scored: bool = False,
     brand_in_link: bool = False,
+    brand_link_backed: bool = False,
     deceptive_link_text: bool = False,
+    deceptive_link_mention: bool = False,
     user_content_link: bool = False,
     risky_attachment: str = "",
 ) -> Verdict:
@@ -239,6 +245,8 @@ def decide_email(
     model (see text_model.override_threshold).
     """
     fused = fuse(p_text, p_url, p_meta, text_used=text_used, text_factor=path.text_factor)
+    # Wording that was read and looks like phishing.
+    wording = text_used and p_text >= CRYPTO_LINK_TEXT_MIN
     signs = {
         "confident_text": text_used and p_text >= text_override,
         "confident_sender": p_meta >= HIGH_CONF_OVERRIDE,
@@ -252,23 +260,42 @@ def decide_email(
         # The five below are only listed by a path built by
         # with_candidates, and their inputs are only set when their
         # setting is on.
-        # A link on a cheap top-level domain, none to the sender, and one
-        # more sign: one in the link's own address (high_abuse_backed),
-        # wording that looks like phishing, or a confident link score.
-        # None of the four decides alone. The link score is only one of
-        # the signs because the trained model does not see a link hidden
-        # behind a button (structured_agents.url_agent).
+        # A link on a cheap top-level domain and one more sign. None
+        # decides alone:
+        # - a sign real links do not show in the link's own address
+        #   (high_abuse_backed: a brand it does not own, "name@", punycode);
+        # - a word of a sign-in page in it, with wording that is at least
+        #   a little pressing (ABUSE_TLD_TEXT_MIN);
+        # - wording that looks like phishing;
+        # - a confident score for those very links (high_abuse_scored).
+        #   Not the score of the email: another link would lend its own,
+        #   and the trained model does not see a link behind a button
+        #   (structured_agents.url_agent).
         "high_abuse_tld": high_abuse_tld
         and (
             high_abuse_backed
-            or (text_used and p_text >= CRYPTO_LINK_TEXT_MIN)
-            or p_url >= HIGH_CONF_OVERRIDE
+            or (high_abuse_credential and text_used and p_text >= ABUSE_TLD_TEXT_MIN)
+            or wording
+            or high_abuse_scored
         ),
-        # A link whose domain shows a brand that does not own it, and a
-        # link shown as one site that opens another: what they detect is
-        # the sign, whatever the link score.
-        "brand_in_link": brand_in_link,
-        "deceptive_link_text": deceptive_link_text,
+        # A link whose domain shows a brand that does not own it: what
+        # it detects is the sign, whatever the link score, for a sender
+        # nothing proves. A signed newsletter cites third parties with
+        # such names (apple-service.example, paypay.example): there it
+        # takes a second sign, in the link's address (brand_link_backed),
+        # in the wording, or a link shown as another site.
+        "brand_in_link": brand_in_link
+        and (
+            path.name not in _SIGNED_PATHS
+            or brand_link_backed
+            or wording
+            or deceptive_link_text
+            or deceptive_link_mention
+        ),
+        # A link shown as one site that opens another. A brand's address
+        # in the middle of an ordinary sentence only counts with the
+        # wording (candidate_rules.deceptive_links).
+        "deceptive_link_text": deceptive_link_text or (deceptive_link_mention and wording),
         "user_content_link": user_content_link and text_used and p_text >= USER_CONTENT_TEXT_MIN,
         # "runs": an attached program, script, shortcut or disk image.
         # "page": an attached web page, which needs the wording too.

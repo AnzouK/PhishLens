@@ -439,7 +439,9 @@ class LinkText(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    text: Annotated[str, _first(200)]
+    # Longer than what is read (candidate_rules.MAX_LINK_TEXT_CHARS): the
+    # server removes invisible characters before it cuts.
+    text: Annotated[str, _first(2000)]
     url: Annotated[str, _first(2048)]
 
 
@@ -1161,8 +1163,12 @@ class _Candidates:
 
     high_abuse_tld: bool = False
     high_abuse_backed: bool = False
+    high_abuse_credential: bool = False
+    high_abuse_scored: bool = False
     brand_in_link: bool = False
+    brand_link_backed: bool = False
     deceptive_link_text: bool = False
+    deceptive_link_mention: bool = False
     user_content_link: bool = False
     risky_attachment: str = ""
     shown: dict[str, Any] = field(default_factory=dict)
@@ -1173,35 +1179,47 @@ def _candidates(
     headers: dict[str, str],
     raw_bytes: bytes | None,
     ctx: dict[str, Any],
-    aligned: int,
+    body: str,
     path: settings.TrustPath,
 ) -> _Candidates:
     """Run the candidate rules whose setting is on (candidate_rules.py)."""
     found = _Candidates()
     # On the two signed paths the sender's domain is proven: a link to it
-    # is the sender's own business, so the two link rules below only
-    # decide on the links that go elsewhere. The fields of the answer say
-    # what the email holds, on every path.
+    # is the sender's own business, so the brand rule only decides on the
+    # links that go elsewhere. The fields of the answer say what the
+    # email holds, on every path.
     signed = path.name in ("crypto_verified", "dmarc_verified")
-    own = candidate_rules.sender_org(headers.get("from", "")) if signed else ""
+    claimed = candidate_rules.sender_org(headers.get("from", ""))
+    own = claimed if signed else ""
     if settings.BRAND_IN_LINK_RULE:
-        brand = candidate_rules.brand_in_links(urls)
-        found.shown["brand_in_link"] = brand
-        found.brand_in_link = bool(
-            candidate_rules.brand_in_links(candidate_rules.not_to(urls, own)) if own else brand
+        found.shown["brand_in_link"] = candidate_rules.brand_in_links(urls)
+        elsewhere = candidate_rules.not_to(urls, own)
+        found.brand_in_link = bool(candidate_rules.brand_in_links(elsewhere))
+        found.brand_link_backed = found.brand_in_link and candidate_rules.brand_link_backed(
+            elsewhere
         )
     if settings.DECEPTIVE_LINK_TEXT_RULE:
         pairs = candidate_rules.client_link_texts(ctx.get("link_texts"))
         if raw_bytes:
             pairs += candidate_rules.eml_link_texts(raw_bytes)
-        deceptive = bool(candidate_rules.deceptive_link_texts(pairs))
-        found.shown["deceptive_link_text"] = deceptive
-        found.deceptive_link_text = deceptive and (
-            not own or bool(candidate_rules.deceptive_link_texts(pairs, own))
-        )
+        found.shown["deceptive_link_text"] = bool(candidate_rules.deceptive_links(pairs))
+        # The From: domain is passed on every path, for the links that
+        # show that very domain; what it is worth when nothing proves it
+        # is decided there (candidate_rules.deceptive_links).
+        deceptive = candidate_rules.deceptive_links(pairs, claimed, proven=signed)
+        found.deceptive_link_text = bool(deceptive.decides)
+        found.deceptive_link_mention = bool(deceptive.with_wording)
     if settings.HIGH_ABUSE_TLD_RULE and path.name == "default":
-        found.high_abuse_tld = candidate_rules.high_abuse_tld(urls, aligned)
-        found.high_abuse_backed = found.high_abuse_tld and candidate_rules.high_abuse_backed(urls)
+        cheap = candidate_rules.abuse_tld_links(urls)
+        if cheap:
+            found.high_abuse_tld = True
+            found.high_abuse_backed = candidate_rules.high_abuse_backed(cheap)
+            found.high_abuse_credential = candidate_rules.high_abuse_credential(cheap)
+            # The link agent again, on those links alone: the score of
+            # the email is that of its worst link, whichever it is.
+            found.high_abuse_scored = (
+                structured_agents.url_agent(cheap, body_text=body) >= fusion.HIGH_CONF_OVERRIDE
+            )
     if settings.USER_CONTENT_LINK_RULE:
         found.user_content_link = candidate_rules.user_page_link(urls)
     if settings.RISKY_ATTACHMENT_NAME_RULE:
@@ -1267,7 +1285,7 @@ async def analyse(request: Request, req: AnalyseRequest):
     # Reading the links' texts and the attachment names of a large .eml
     # is CPU work; with every candidate off the call does nothing.
     found = (
-        await run_in_threadpool(_candidates, urls, headers, raw_bytes, ctx, links["aligned"], path)
+        await run_in_threadpool(_candidates, urls, headers, raw_bytes, ctx, body, path)
         if _candidate_rules_on()
         else _Candidates()
     )
@@ -1300,8 +1318,12 @@ async def analyse(request: Request, req: AnalyseRequest):
         cloud_file_link=links["cloud"] > 0,
         high_abuse_tld=found.high_abuse_tld,
         high_abuse_backed=found.high_abuse_backed,
+        high_abuse_credential=found.high_abuse_credential,
+        high_abuse_scored=found.high_abuse_scored,
         brand_in_link=found.brand_in_link,
+        brand_link_backed=found.brand_link_backed,
         deceptive_link_text=found.deceptive_link_text,
+        deceptive_link_mention=found.deceptive_link_mention,
         user_content_link=found.user_content_link,
         risky_attachment=found.risky_attachment,
     )

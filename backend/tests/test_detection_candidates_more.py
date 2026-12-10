@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 from email.message import EmailMessage
 
 import numpy as np
@@ -214,11 +215,14 @@ def test_health_lists_the_new_candidates_that_are_on(client, on):
 
 def test_the_new_hints_of_the_page_are_bounded_and_optional():
     ctx = eb.ClientContext(
-        link_texts=[{"text": "t" * 500, "url": "https://a.example/" + "p" * 5000, "more": 1}] * 40,
+        link_texts=[{"text": "t" * 5000, "url": "https://a.example/" + "p" * 5000, "more": 1}] * 40,
         attachment_exts=["x" * 200] * 40,
     )
     assert len(ctx.link_texts) == 20 and len(ctx.attachment_exts) == 20
-    assert len(ctx.link_texts[0].text) == 200 and len(ctx.link_texts[0].url) == 2048
+    # The text is kept longer than what is read, so that the server can
+    # remove invisible characters before it cuts (cr.link_text).
+    assert len(ctx.link_texts[0].text) == 2000 and len(ctx.link_texts[0].url) == 2048
+    assert len(cr.link_text(ctx.link_texts[0].text)) == cr.MAX_LINK_TEXT_CHARS
     assert len(ctx.attachment_exts[0]) == 54
     assert eb.ClientContext().link_texts is None
     assert "link_texts" not in eb._sent(eb.ClientContext(origin="gmail"))
@@ -277,7 +281,7 @@ def test_abuse_tld_on_only_the_default_path():
     )
 
 
-def test_abuse_tld_sign_needs_a_second_sign_and_no_longer_the_link_score():
+def test_abuse_tld_sign_needs_a_second_sign():
     path = fusion.with_candidates(settings.PATH_DEFAULT, ["HIGH_ABUSE_TLD_RULE"])
 
     def forced(p_text=0.01, p_url=0.10, text_used=True, **kw):
@@ -287,13 +291,28 @@ def test_abuse_tld_sign_needs_a_second_sign_and_no_longer_the_link_score():
         return verdict.forced_by
 
     assert forced(high_abuse_tld=True) == ()
-    assert forced(high_abuse_backed=True) == ()  # the second sign alone is nothing
+    # A second sign alone is nothing.
+    assert forced(high_abuse_backed=True) == ()
+    assert forced(high_abuse_credential=True, p_text=0.4) == ()
+    assert forced(high_abuse_scored=True) == ()
     assert forced(high_abuse_tld=True, high_abuse_backed=True) == ("high_abuse_tld",)
     assert forced(high_abuse_tld=True, p_text=0.5) == ("high_abuse_tld",)
     assert forced(high_abuse_tld=True, p_text=0.49) == ()
     assert forced(high_abuse_tld=True, p_text=0.9, text_used=False) == ()
-    assert forced(high_abuse_tld=True, p_url=0.85) == ("high_abuse_tld",)
-    assert forced(high_abuse_tld=True, p_url=0.84) == ()
+    # A word of a sign-in page is half a sign: it takes wording too.
+    assert settings.ABUSE_TLD_TEXT_MIN == 0.3
+    assert forced(high_abuse_tld=True, high_abuse_credential=True) == ()
+    assert forced(high_abuse_tld=True, high_abuse_credential=True, p_text=0.29) == ()
+    assert forced(high_abuse_tld=True, high_abuse_credential=True, p_text=0.3) == (
+        "high_abuse_tld",
+    )
+    assert (
+        forced(high_abuse_tld=True, high_abuse_credential=True, p_text=0.4, text_used=False) == ()
+    )
+    # The score of those links, not the score of the email: another
+    # link of the email would lend its own.
+    assert forced(high_abuse_tld=True, high_abuse_scored=True) == ("high_abuse_tld",)
+    assert forced(high_abuse_tld=True, p_url=0.97) == ()
     assert forced(p_text=0.6, p_url=0.97) == ()
 
 
@@ -327,26 +346,20 @@ def test_abuse_tlds_are_not_a_strong_link_sign():
 
 
 def test_abuse_tld_reads_the_host_a_browser_opens():
-    assert cr.high_abuse_tld(["https://a.site/x"], 0)
-    assert cr.high_abuse_tld(["https://paypal.com@a.TOP/x"], 0)
-    assert not cr.high_abuse_tld(["https://a.site.example/x"], 0)
-    assert not cr.high_abuse_tld(["https://a.example/x.site"], 0)
-    assert not cr.high_abuse_tld(["https://a.site/x"], 1)
-    # The sender's own domain no longer counts by itself: a newsletter
-    # on .store that links to itself is left alone.
-    assert not cr.high_abuse_tld([], 0)
-    assert not cr.high_abuse_tld(["https://mail.corp.store/news"], 1)
+    assert cr.high_abuse_tld(["https://a.site/x"])
+    assert cr.high_abuse_tld(["https://paypal.com@a.TOP/x"])
+    assert not cr.high_abuse_tld(["https://a.site.example/x"])
+    assert not cr.high_abuse_tld(["https://a.example/x.site"])
+    assert not cr.high_abuse_tld([])
+    assert cr.abuse_tld_links(["https://a.example/x", "https://b.shop/y"]) == ["https://b.shop/y"]
 
 
-def test_abuse_tld_second_sign_is_read_in_the_address_of_that_link():
+def test_abuse_tld_signs_are_read_in_the_address_of_that_link():
+    """Two kinds: what real links do not show (backed), and a word of a
+    sign-in page, which a shared shop link shows too (credential)."""
     for url in (
-        "https://parcel-desk.site/login",
-        "https://parcel-desk.site/a?next=verify",
-        "https://secure-parcel.top/a",  # in the host
-        "https://account-review.site/open",
         "https://paypal-billing.xyz/a",  # a brand the domain does not own
         "https://paypa1.icu/",
-        "http://parcel-desk.site/a",  # plain http: a concrete rule sign
         "https://user@parcel-desk.site/a",
         "https://xn--prcel-desk-x9a.site/a",
     ):
@@ -354,12 +367,31 @@ def test_abuse_tld_second_sign_is_read_in_the_address_of_that_link():
     for urls in (
         ["https://parcel-desk.site/open"],
         ["https://parcel-desk.site/"],
+        ["https://parcel-desk.site/login"],  # a word is not such a sign
+        ["https://ma-boutique.shop/compte"],
+        ["http://site.pro/a"],  # nor is plain http
         ["https://my-little.shop/products/blue-mug"],
+        ["https://paypal-billing.example/a"],  # the brand is on another link
+        ["https://parcel-desk.site/open", "https://user@other.example/login"],
+        [],
+    ):
+        assert not cr.high_abuse_backed(urls), urls
+    for url in (
+        "https://parcel-desk.site/login",
+        "https://parcel-desk.site/a?next=verify",
+        "https://secure-parcel.top/a",  # in the host
+        "https://account-review.site/open",
+        "https://ma-boutique.shop/compte",
+    ):
+        assert cr.high_abuse_credential([url]), url
+    for urls in (
+        ["https://parcel-desk.site/open"],
+        ["http://site.pro/a"],
         ["https://parcel-desk.example/login"],  # the word is on another link
         ["https://parcel-desk.site/open", "http://other.example/login"],
         [],
     ):
-        assert not cr.high_abuse_backed(urls), urls
+        assert not cr.high_abuse_credential(urls), urls
 
 
 def test_the_links_that_do_not_go_to_a_domain():
@@ -463,13 +495,147 @@ def test_a_link_shown_as_one_site_that_opens_another_is_deceptive():
     assert cr.deceptive_link_texts(honest) == []
 
 
-def test_for_a_proven_sender_a_link_that_shows_or_opens_its_own_domain_is_left_alone():
+def test_for_a_proven_sender_a_link_that_shows_its_own_domain_is_left_alone():
     evil = "https://evil.example/x"
     tracker = "https://clicks.unlisted-tracker.example/c/1"
     pairs = [("www.shop.example", tracker), ("paypal.com", "https://shop.example/x")]
     assert cr.deceptive_link_texts(pairs) == [tracker, "https://shop.example/x"]
-    assert cr.deceptive_link_texts(pairs, "shop.example") == []
-    assert cr.deceptive_link_texts([*pairs, ("paypal.com", evil)], "shop.example") == [evil]
+    # Its own address over a tracker nobody listed: left alone. Another
+    # site's address over a page of its own: that is the lure itself.
+    assert cr.deceptive_link_texts(pairs, "shop.example") == ["https://shop.example/x"]
+    assert cr.deceptive_link_texts([*pairs, ("paypal.com", evil)], "shop.example") == [
+        "https://shop.example/x",
+        evil,
+    ]
+    found = cr.deceptive_links(pairs, "shop.example", proven=True)
+    assert found.decides == ("https://shop.example/x",) and found.with_wording == ()
+
+
+def test_a_signed_attacker_that_shows_a_brand_over_its_own_page_decides():
+    """The sender is proven to be attacker.example, and writes PayPal's
+    address over its own page: `own` only excuses the links that SHOW
+    the sender's domain, never those that open it."""
+    lure = [("https://www.paypal.com/signin", "https://attacker.example/login")]
+    for proven in (True, False):
+        found = cr.deceptive_links(lure, "attacker.example", proven=proven)
+        assert found.decides == ("https://attacker.example/login",), proven
+
+
+def test_an_unproven_from_only_excuses_its_own_address_when_nobody_imitates_it():
+    tracker = "https://clicks.unlisted-tracker.example/c/1"
+    shop = [("www.shop.example", tracker)]
+    # Nothing proves the sender: its own address over a tracker nobody
+    # listed no longer decides, it counts with the wording.
+    found = cr.deceptive_links(shop, "shop.example", proven=False)
+    assert found.decides == () and found.with_wording == (tracker,)
+    assert cr.deceptive_links(shop).decides == (tracker,)
+    assert cr.deceptive_links(shop, "other.example").decides == (tracker,)
+    # A word of a sign-in page or a cheap domain in the target still decides.
+    for target in ("https://evil.example/login", "https://collect.top/c/1"):
+        found = cr.deceptive_links([("www.shop.example", target)], "shop.example")
+        assert found.decides == (target,), target
+    # A From: that borrows a brand, a known site or an allowlisted
+    # domain excuses nothing: showing that domain is the lure.
+    evil = "https://evil.example/x"
+    trusted = sorted(st.TRUSTED_DOMAINS)[0]
+    for domain in ("paypal.com", "wikipedia.org", "chronopost.fr", trusted):
+        found = cr.deceptive_links([(f"www.{domain}", evil)], domain, proven=False)
+        assert found.decides == (evil,), domain
+
+
+def test_a_brand_address_inside_a_sentence_needs_one_more_sign():
+    post_ = "https://blog.example/post"
+    for text in (
+        "Why paypal.com changed its fees",
+        "Save at amazon.com",
+        "The latest update from microsoft.com",
+        "Lire notre comparatif de chronopost.fr et de ses concurrents",
+    ):
+        found = cr.deceptive_links([(text, post_)])
+        assert found.decides == () and found.with_wording == (post_,), text
+        assert not cr.login_phrase(text), text
+    # A short instruction to sign in, English or French.
+    for text in (
+        "Sign in at paypal.com",
+        "Log in to paypal.com now",
+        "Confirm your account on paypal.com",
+        "Connectez-vous sur chronopost.fr",
+        "V\u00e9rifiez votre compte sur ameli.fr",
+        "Acc\u00e9dez \u00e0 votre espace ameli.fr",
+    ):
+        assert cr.login_phrase(text), text
+        assert cr.deceptive_links([(text, post_)]).decides == (post_,), text
+    # The same words in a long sentence are not an instruction.
+    long = "Our readers asked how to sign in at paypal.com after the changes of last month"
+    assert not cr.login_phrase(long)
+    assert cr.deceptive_links([(long, post_)]).with_wording == (post_,)
+    # A sign in the target: a word of a sign-in page, a cheap domain.
+    for target in ("https://blog.example/account/verify", "https://paypal-fees.top/post"):
+        found = cr.deceptive_links([("Why paypal.com changed its fees", target)])
+        assert found.decides == (target,), target
+    # A whole address decides whatever the rest.
+    assert cr.deceptive_links([("paypal.com", post_)]).decides == (post_,)
+    assert cr.deceptive_links([("https://www.paypal.com/fees", post_)]).decides == (post_,)
+
+
+FILE_NAMES = [
+    "report.pdf",
+    "invoice.docx",
+    "app.py",
+    "photo.jpg",
+    "README.md",
+    "index.html",
+    "core.js",
+    "Node.js",
+    "archive.zip",
+    "holiday.mov",
+    "install.sh",
+    "main.rs",
+    "budget-2026.final.xlsx",
+]
+
+
+@pytest.mark.parametrize("name", FILE_NAMES)
+def test_a_file_name_is_not_a_domain(name):
+    evil = "https://files.example/d/1"
+    assert cr.shown_site(name) == ("", False)
+    assert cr.mismatch(name, evil) is None
+    assert not cr.deceptive_links([(name, evil), (f"Download {name} here", evil)])
+    # Written as an address, it is one again.
+    lower = name.lower()
+    assert cr.shown_site(f"https://{lower}")[1] is True
+    assert cr.shown_site(f"www.{lower}") == (cr.org_domain(f"www.{lower}"), True)
+    assert cr.deceptive_links([(f"https://{lower}/x", evil)]).decides == (evil,)
+
+
+def test_endings_that_are_domains_before_they_are_files():
+    """Decided one by one in candidate_rules (_EXTS_KEPT_AS_DOMAINS)."""
+    evil = "https://evil.example/x"
+    for text in ("paypal.com", "claude.ai", "github.io", "allegro.pl", "notion.so", "cash.app"):
+        assert cr.shown_site(text)[1] is True, text
+        assert cr.deceptive_links([(text, evil)]).decides == (evil,), text
+    assert not {"com", "app", "io", "ai", "pl", "so"} & cr.FILE_NAME_EXTS
+    assert {"zip", "mov", "py", "sh", "md", "rs", "cc"} <= cr.FILE_NAME_EXTS
+    # A file behind a real address is that address.
+    assert cr.shown_site("paypal.com/invoice.pdf") == ("paypal.com", True)
+    assert cr.shown_site("Get it at paypal.com/invoice.pdf") == ("paypal.com", False)
+    # Every extension the attachment rules know is a file name here.
+    import archive_analysis
+
+    known = archive_analysis.DOCUMENT_EXTS | archive_analysis.EXECUTABLE_EXTS
+    for ext in known | archive_analysis.SCRIPT_EXTS | archive_analysis.ARCHIVE_EXTS:
+        if ext.isalpha() and len(ext) >= 2 and ext not in cr._EXTS_KEPT_AS_DOMAINS:
+            assert ext in cr.FILE_NAME_EXTS, ext
+
+
+def test_invisible_characters_and_spaces_do_not_push_a_name_past_the_cut():
+    evil = "https://evil.example/x"
+    for filler in ("\u200b" * 200, "\u200b" * 5000, " " * 300, "\u00a0" * 300, "\u2060 " * 150):
+        text = filler + "paypal.com"
+        assert cr.link_text(text) == "paypal.com", repr(filler[:3])
+        assert cr.shown_site(text) == ("paypal.com", True)
+        assert cr.client_link_texts([{"text": text, "url": evil}]) == [("paypal.com", evil)]
+    assert len(cr.link_text("a" * 5000)) == cr.MAX_LINK_TEXT_CHARS
 
 
 def test_the_page_reads_link_texts_with_the_limits_and_shapes_of_the_server():
@@ -482,7 +648,22 @@ def test_the_page_reads_link_texts_with_the_limits_and_shapes_of_the_server():
     assert f"const MAX_LINK_TEXTS = {cr.MAX_LINK_TEXTS};" in js
     assert f"const MAX_LINK_TEXT_CHARS = {cr.MAX_LINK_TEXT_CHARS};" in js
     sent = eb.ClientContext(link_texts=[{"text": "t" * 500, "url": "u"}] * 50).link_texts
-    assert len(sent) == cr.MAX_LINK_TEXTS and len(sent[0].text) == cr.MAX_LINK_TEXT_CHARS
+    assert len(sent) == cr.MAX_LINK_TEXTS
+    # The file names and the targets left alone: the same sets.
+    import link_alignment
+
+    consts = (Path(eb.__file__).parents[1] / "extension" / "lib" / "constants.js").read_text(
+        encoding="utf-8"
+    )
+
+    def words(name: str) -> set[str]:
+        block = re.search(rf"const {name} = Object\.freeze\(\(([^;]+?)\)\.split", consts).group(1)
+        return set(re.findall(r"[a-z0-9.-]+", block.replace('" +', " ").replace('"', " ")))
+
+    assert words("FILE_NAME_EXTS") == cr.FILE_NAME_EXTS
+    assert words("QUIET_LINK_HOSTS") == (
+        link_alignment.TRACKING | known_domains.REDIRECT_HOSTS | known_domains.WELL_KNOWN
+    )
     # The same two patterns, where JavaScript writes "/" as "\/".
     plain = js.replace("\\/", "/")
     assert f"DOMAIN_IN_TEXT_RE = /{cr._DOMAIN_IN_TEXT_RE.pattern}/g;" in plain
@@ -502,6 +683,39 @@ def test_the_pairs_of_the_page_are_untrusted():
     assert pairs[0] == ("paypal.com", "https://evil.example/x")
     assert len(pairs) == cr.MAX_LINK_TEXTS
     assert cr.client_link_texts(None) == [] and cr.client_link_texts("x") == []
+
+
+def test_honest_links_and_file_names_do_not_use_the_places_of_the_list():
+    """Only a link that shows another site counts towards the limits."""
+    evil = "https://evil.example/x"
+    padding = [
+        *({"text": f"shop.example/p/{i}", "url": f"https://shop.example/p/{i}"} for i in range(12)),
+        *({"text": f"report-{i}.pdf", "url": f"https://files.example/{i}"} for i in range(12)),
+        *({"text": "www.shop.example", "url": f"https://x.sendgrid.net/{i}"} for i in range(12)),
+    ]
+    assert cr.client_link_texts([*padding, {"text": "paypal.com", "url": evil}]) == [
+        ("paypal.com", evil)
+    ]
+    # The same in a .eml: 300 honest links and file names, then the lure.
+    links = "".join(
+        f'<a href="https://shop.example/p/{i}">https://shop.example/p/{i}</a>'
+        f'<a href="https://files.example/{i}">report-{i}.pdf</a>'
+        for i in range(150)
+    )
+    raw = base64.b64decode(eml(html=f'<p>{WORDS}</p>{links}<a href="{evil}">paypal.com</a>'))
+    assert cr.eml_link_texts(raw) == [("paypal.com", evil)]
+    assert cr.deceptive_links(cr.eml_link_texts(raw)).decides == (evil,)
+    # The work on a .eml is capped whatever it holds.
+    many = "".join(f'<a href="https://b.example/{i}">a{i}.example</a>' for i in range(400))
+    raw = base64.b64decode(eml(html=f"<p>{WORDS}</p>{many}"))
+    assert len(cr.eml_link_texts(raw)) == cr.MAX_LINK_TEXTS * 10
+
+
+def test_a_eml_link_text_is_cleaned_before_it_is_cut():
+    evil = "https://evil.example/x"
+    for filler in ("\u200b" * 200, "&nbsp;" * 300, "\u200b" * 3000):
+        raw = base64.b64decode(eml(html=f'<p>{WORDS}</p><a href="{evil}">{filler}paypal.com</a>'))
+        assert cr.eml_link_texts(raw) == [("paypal.com", evil)], filler[:6]
 
 
 # INLINE_QR_RULE
@@ -586,6 +800,12 @@ def test_inline_qr_on_the_link_is_checked_like_any_other(client, scores, on, mon
     on("INLINE_QR_RULE")
     on("HIGH_ABUSE_TLD_RULE")
     scores(text=0.05)  # the real link agent: a QR link is never a written one
+    res = post(client, raw_email_b64=eml(inline=[qr_png(QR_TARGET)]))
+    assert res["agents"]["url"]["phishing_probability"] < 0.85
+    # ".site" and "signin" in the address: with calm wording that is not
+    # enough, as for a link behind a button.
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+    scores(text=settings.ABUSE_TLD_TEXT_MIN)
     res = post(client, raw_email_b64=eml(inline=[qr_png(QR_TARGET)]))
     assert res["agents"]["url"]["phishing_probability"] < 0.85
     assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
