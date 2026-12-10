@@ -24,8 +24,8 @@ sender is who it claims to be, and what the attachments contain.
 
 It is free and open source, and the interface comes in English, French,
 Portuguese, Spanish, German, Italian, Dutch and Hausa. Your mail stays
-where it is: you get a verdict and the reasons for it, which can be
-wrong, and decide for yourself. The website is
+where it is. You get a verdict and the reasons for it; both can be
+wrong, so the decision stays yours. The website is
 [phishlens.dev](https://phishlens.dev).
 
 ## Install
@@ -68,7 +68,6 @@ you'd rather keep everything on your machine:
 
 ```bash
 mkdir -p backend/model
-# the public English text model; PhishLens Cloud runs the multilingual one
 huggingface-cli download AnzouKiona/phishlens-distilbert --local-dir backend/model
 cd backend && docker compose up --build
 ```
@@ -86,8 +85,10 @@ server, which does all the scoring. Three checks run side by side.
 
 A multilingual text model scores the wording, and LIME shows the words
 that weighed most. Every real link target, including the one behind
-"Click here", is looked up in Google Safe Browsing, PhishTank, URLhaus
-and Spamhaus and scored by a link model. For the sender, PhishLens reads
+"Click here", goes through link rules and is looked up in Google Safe
+Browsing, PhishTank, URLhaus and Spamhaus (the first 30 and 20 links of
+an email for the first and the third). A link model also scores the
+addresses written out in the text. For the sender, PhishLens reads
 SPF, DKIM and DMARC from Gmail's original headers and checks whether the
 name shown ("Chronopost", "PayPal") matches the address. Outlook only
 gives the page the visible text, so SPF, DKIM and DMARC are read in
@@ -96,9 +97,11 @@ through OCR), images, QR codes, Office files and their macros, archives
 and calendar invites.
 
 The text score alone would flag real bank and university emails, because
-they use the same words as phishing. So the wording only counts for less
-when the sender is proven (DKIM aligned with the From: domain, or DMARC
-passed for it at the receiving server). Even then, a proven sender whose
+they use the same words as phishing. So the wording counts for much
+less when the sender is proven (DKIM aligned with the From: domain, or
+DMARC passed for it at the receiving server), and a little less for
+mail Gmail delivered to the inbox or Outlook marks as internal. Even
+then, a proven sender whose
 links all lead elsewhere and whose wording looks like phishing is
 flagged, and a link known to be malicious makes the verdict "phishing"
 whoever sent it.
@@ -130,7 +133,7 @@ The same benchmark measured the whole system (PhishLens Cloud, November
 
 | Mail | Result |
 | --- | --- |
-| Phishing nobody looked at while tuning (phishing_pot, Nazario) | 1,804 of 2,000 caught, 90.2% (95% CI 88.8% to 91.4%) |
+| Phishing kept apart from tuning (phishing_pot, Nazario); measured a second time after one change drawn from its errors | 1,804 of 2,000 caught, 90.2% (95% CI 88.8% to 91.4%) |
 | Legitimate, public Apache mailing lists (used while tuning) | 1 of 297 flagged, 0.3% (0.1% to 1.9%) |
 | Legitimate, real personal inboxes (bank, university and service notifications), received after the model's training mail | 0 of 117 flagged, 0.0% (0.0% to 3.2%) |
 
@@ -146,12 +149,13 @@ hand afterwards.
 That is more false alarms than the 117 emails above suggested: the 14
 are survey invitations whose links all lead to a survey service.
 Seventeen phishing emails are too few to say more than "most of them".
-The scores were taken with 2.2.0 and replayed with the rule 2.3.0
-added.
+The scores were taken with 2.2.0 and replayed with the two changes
+2.3.0 added (2.2.0 itself flagged 28).
 
-A typical email (about 250 tokens) takes about 190 ms on the server
+A typical email (about 250 tokens) took about 190 ms on the server
 (median, CPU only) and a short one about 65 ms, plus the
-threat-intelligence lookups.
+threat-intelligence lookups. That was on the previous server; the
+current one has not been timed yet.
 
 [multilingual-model.md](docs/multilingual-model.md) explains how the
 model was built and measured. [evaluation.md](docs/evaluation.md#results)
@@ -167,11 +171,12 @@ Cloud, which I run on Google Cloud Run in Belgium, reached through
 `phishlens.dev` on Cloudflare.
 
 The email is analysed in memory and not stored. Only the result is
-kept, for 24 hours, keyed by a hash of the email, so a second scan
+kept, for up to 24 hours, keyed by a hash of the email, so a second scan
 answers at once. Threat-intelligence services only receive the link
 addresses. Your scan history stays in your browser. Nothing else leaves
-it unless you choose to report a wrong verdict, and then you see the
-redacted text, and can edit it, before it is sent.
+it unless you choose to report a wrong verdict or share your review
+statistics. Before a report is sent you see its redacted text and can
+edit it.
 
 If you'd rather no email leave your computer, run the backend yourself
 (see above) and pick **Local** in the settings. The
@@ -179,8 +184,8 @@ If you'd rather no email leave your computer, run the backend yourself
 
 ## Limitations
 
-- English (81.6%) and French (87.2%) are the weakest languages on the
-  public benchmark.
+- English (81.6% of phishing caught) and French (87.2%) are the weakest
+  languages on the public benchmark.
 - Some phishing sent from the attacker's own DKIM-signed domain still
   gets through.
 - About 2 in 100 legitimate inbox emails were flagged in the largest
@@ -223,9 +228,9 @@ Other documents:
 
 I build and run PhishLens on my own as [AnzouK](https://github.com/AnzouK).
 It began as our group's final-year project at
-[Nile University of Nigeria](https://nileuniversity.edu.ng/). Of the
-topics we considered, we chose a phishing detector that explains its
-verdict instead of only flagging an email. The team trained the first
+[Nile University of Nigeria](https://nileuniversity.edu.ng/): a
+phishing detector that explains its verdict instead of only flagging an
+email. The team trained the first
 three models in [PhishingDetector](https://github.com/dodi-ctrl/PhishingDetector)
 (maintained by [dodi-ctrl](https://github.com/dodi-ctrl)). When the
 course ended I kept it going, and it is now an independent project with
