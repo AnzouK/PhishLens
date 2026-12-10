@@ -471,37 +471,53 @@ def test_the_pairs_of_the_page_are_untrusted():
 
 # INLINE_QR_RULE
 def qr_png(payload: str) -> bytes:
+    """A QR code as generators write it: black and white, one bit per
+    pixel. A few hundred bytes, sent as it is."""
     cv2 = pytest.importorskip("cv2")
     pytest.importorskip("PIL")
+    from PIL import Image
+
     code = cv2.QRCodeEncoder_create().encode(payload)
     big = cv2.resize(code, (290, 290), interpolation=cv2.INTER_NEAREST)
     framed = cv2.copyMakeBorder(big, 40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
-    ok, data = cv2.imencode(".png", framed)
-    assert ok
-    return data.tobytes()
+    out = io.BytesIO()
+    Image.fromarray(framed).convert("1").save(out, "PNG", optimize=True)
+    return out.getvalue()
 
 
-def padded(image: bytes) -> bytes:
-    """PNG readers stop at the end mark, so bytes after it only add size."""
-    return image + b"\0" * max(0, cr.QR_MIN_BYTES - len(image))
+def picture(width: int, height: int, mode: str = "RGB") -> bytes:
+    """A logo or a banner: noise, so that it weighs like a real one."""
+    from PIL import Image
+
+    rng = np.random.default_rng(width * 31 + height)
+    shape = (height, width, 3) if mode == "RGB" else (height, width)
+    out = io.BytesIO()
+    Image.fromarray(rng.integers(0, 255, shape, dtype=np.uint8), mode).save(out, "PNG")
+    return out.getvalue()
 
 
 QR_TARGET = "https://qr-landing.site/signin"
+
+
+def test_a_real_qr_code_is_well_under_two_kilobytes():
+    image = qr_png(QR_TARGET)
+    assert cr.QR_MIN_BYTES == 300 < len(image) < 1000
 
 
 def test_inline_qr_off_images_are_not_opened(client, scores, monkeypatch):
     import ocr
 
     monkeypatch.setattr(ocr, "decode_qr", lambda _img: pytest.fail("decoded with the rule off"))
+    monkeypatch.setattr(ocr, "image_header", lambda _raw: pytest.fail("read with the rule off"))
     scores(text=0.05)
-    res = post(client, raw_email_b64=eml(inline=[padded(qr_png(QR_TARGET))]))
+    res = post(client, raw_email_b64=eml(inline=[qr_png(QR_TARGET)]))
     assert "inline_qr_urls" not in res and res["link_alignment"]["links"] == 0
 
 
 def test_inline_qr_on_the_link_of_the_code_joins_the_links_of_the_email(client, scores, on):
     on("INLINE_QR_RULE")
     scores(text=0.05)
-    image = padded(qr_png(QR_TARGET))
+    image = qr_png(QR_TARGET)
     res = post(client, raw_email_b64=eml(inline=[image]))
     assert res["inline_qr_urls"] == [QR_TARGET]
     assert res["link_alignment"]["links"] == 1 and res["link_alignment"]["other"] == 1
@@ -514,11 +530,28 @@ def test_inline_qr_on_the_link_of_the_code_joins_the_links_of_the_email(client, 
     assert "inline_qr_urls" not in post(client, raw_text=WORDS)
 
 
+@pytest.mark.parametrize(
+    "before",
+    [
+        [(600, 120), (32, 32), (468, 60)],  # a banner, an icon, a banner
+        [(120, 120), (96, 96), (200, 200)],  # three square logos in colour
+        [(120, 120), (600, 120), (96, 96), (200, 200), (64, 64), (300, 250)],
+    ],
+    ids=["banners", "square logos", "six pictures"],
+)
+def test_inline_qr_on_pictures_before_the_code_do_not_hide_it(client, scores, on, before):
+    on("INLINE_QR_RULE")
+    scores(text=0.05)
+    images = [picture(w, h) for w, h in before] + [qr_png(QR_TARGET)]
+    res = post(client, raw_email_b64=eml(inline=images))
+    assert res["inline_qr_urls"] == [QR_TARGET]
+
+
 def test_inline_qr_on_the_link_is_checked_like_any_other(client, scores, on, monkeypatch):
     on("INLINE_QR_RULE")
     on("HIGH_ABUSE_TLD_RULE")
     scores(text=0.05)  # the real link agent: a QR link is never a written one
-    res = post(client, raw_email_b64=eml(inline=[padded(qr_png(QR_TARGET))]))
+    res = post(client, raw_email_b64=eml(inline=[qr_png(QR_TARGET)]))
     assert res["agents"]["url"]["phishing_probability"] < 0.85
     assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
 
@@ -527,8 +560,8 @@ def test_inline_images_are_bounded():
     def message(images, files=None):
         return base64.b64decode(eml(inline=images, files=files))
 
-    ok = b"\x89PNG" + b"x" * 3000
-    assert cr.eml_inline_images(message([ok] * 5)) == [ok] * cr.QR_MAX_IMAGES
+    ok = b"\x89PNG" + b"x" * 400
+    assert cr.eml_inline_images(message([ok] * 20)) == [ok] * cr.QR_MAX_INSPECTED
     assert cr.eml_inline_images(message([b"tiny", b"x" * (cr.QR_MAX_BYTES + 1)])) == []
     # An image sent as a file to download is the attachment scan's.
     msg = EmailMessage()
@@ -539,17 +572,60 @@ def test_inline_images_are_bounded():
     assert cr.eml_inline_images(b"not an email at all") == []
 
 
+def test_the_decoder_opens_three_images_chosen_by_their_header():
+    assert (cr.QR_MAX_DECODES, cr.QR_MAX_INSPECTED) == (3, 12)
+    headers = {
+        b"banner": (600, 120, "RGB"),
+        b"logo": (120, 120, "RGB"),
+        b"photo": (1200, 1100, "RGB"),
+        b"code": (370, 370, "1"),
+        b"grey": (200, 210, "L"),
+        b"pixel": (1, 1, "P"),
+        b"poster": (4000, 4000, "L"),
+        b"broken": None,
+    }
+    order = [b"banner", b"logo", b"photo", b"pixel", b"poster", b"broken", b"grey", b"code"]
+    # Square with few colours first, then square, in the order of the email.
+    assert cr.qr_candidates(order, headers.get) == [b"grey", b"code", b"logo"]
+    assert cr.qr_candidates([b"banner", b"pixel", b"poster", b"broken"], headers.get) == [b"banner"]
+    # Past the twelfth image nothing is looked at.
+    assert cr.qr_candidates([b"banner"] * 12 + [b"code"], headers.get) == [b"banner"] * 3
+    assert cr.qr_candidates([], headers.get) == []
+
+
+def test_inline_qr_decodes_at_most_three_images_and_stops_at_the_deadline(monkeypatch):
+    pytest.importorskip("cv2")
+    import ocr
+
+    raw = base64.b64decode(eml(inline=[picture(100 + i, 100 + i, "L") for i in range(8)]))
+    opened = []
+    monkeypatch.setattr(ocr, "decode_qr", lambda img: opened.append(img.size) or [])
+    assert cr.inline_qr_urls(raw) == []
+    assert opened == [(100, 100), (101, 101), (102, 102)]
+    opened.clear()
+    monkeypatch.setattr(cr, "QR_SECONDS", 0.0)
+    assert cr.inline_qr_urls(raw) == [] and opened == []
+
+
 def test_inline_qr_skips_what_is_not_a_readable_image(monkeypatch):
     pytest.importorskip("cv2")
     from PIL import Image
 
     spacer = io.BytesIO()
     Image.new("RGB", (1, 1)).save(spacer, "PNG")
-    raw = base64.b64decode(eml(inline=[padded(spacer.getvalue()), b"x" * 5000]))
+    assert len(spacer.getvalue()) < cr.QR_MIN_BYTES  # left out by its size already
+    small = io.BytesIO()
+    Image.fromarray(np.random.default_rng(1).integers(0, 255, (30, 30, 3), dtype=np.uint8)).save(
+        small, "PNG"
+    )
+    assert len(small.getvalue()) >= cr.QR_MIN_BYTES
+    raw = base64.b64decode(eml(inline=[small.getvalue(), b"x" * 5000]))
     import ocr
 
-    monkeypatch.setattr(ocr, "decode_qr", lambda _img: pytest.fail("a 1x1 image was decoded"))
+    monkeypatch.setattr(ocr, "decode_qr", lambda _img: pytest.fail("a 30x30 image was decoded"))
     assert cr.inline_qr_urls(raw) == []
+    assert ocr.image_header(b"x" * 5000) is None
+    assert ocr.image_header(small.getvalue()) == (30, 30, "RGB")
 
 
 # USER_CONTENT_LINK_RULE

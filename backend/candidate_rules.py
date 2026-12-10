@@ -18,6 +18,7 @@ import base64
 import binascii
 import logging
 import re
+import time
 from email import message_from_bytes, policy
 from typing import Any
 
@@ -348,30 +349,45 @@ def eml_attachment_names(raw_bytes: bytes) -> list[str]:
 
 
 # INLINE_QR_RULE
-QR_MAX_IMAGES = 3
-QR_MIN_BYTES, QR_MAX_BYTES = 2_000, 500_000
+# The QR decoder opens at most QR_MAX_DECODES images, chosen among the
+# first QR_MAX_INSPECTED inline images by what their header says (size
+# and colour mode, read without decoding the picture): a newsletter puts
+# its logo and a few icons before the code.
+QR_MAX_DECODES = 3
+QR_MAX_INSPECTED = 12
+# A black and white QR code saved as PNG is often 400 to 1,500 bytes.
+QR_MIN_BYTES, QR_MAX_BYTES = 300, 500_000
 # A QR code that a phone can read is larger than this on each side; a
-# tracking pixel or a spacer is not.
+# tracking pixel or a spacer is not. Above QR_MAX_PIXELS (2,000 by 2,000)
+# it is a photo or a poster, and decoding it would take too long.
 QR_MIN_SIDE = 40
+QR_MAX_PIXELS = 4_000_000
+# Seconds the decoding of one email may take in all. Checked before each
+# image, so the last one can overrun by its own time, which the pixel
+# limit keeps short.
+QR_SECONDS = 2.0
 QR_MAX_URLS = 5
 _DATA_IMAGE_RE = re.compile(
     r"data:image/[\w.+-]{1,40}(?:;[\w.+-]{1,40}(?:=[\w.+\"-]{1,60})?){0,4};base64,"
-    r"([A-Za-z0-9+/=\s]{2000,700000})",
+    r"([A-Za-z0-9+/=\s]{400,700000})",
     re.IGNORECASE,
 )
+# Colour modes of a picture with a handful of colours (1 bit, grey,
+# palette), as most QR generators write them.
+_FEW_COLOURS = frozenset({"1", "L", "P", "LA"})
 
 
 def eml_inline_images(raw_bytes: bytes) -> list[bytes]:
     """The images shown in the body of a .eml: image parts that are not
     sent as files to download, then data: images of the HTML. At most
-    QR_MAX_IMAGES, each between QR_MIN_BYTES and QR_MAX_BYTES."""
+    QR_MAX_INSPECTED, each between QR_MIN_BYTES and QR_MAX_BYTES."""
     msg = _message(raw_bytes)
     images: list[bytes] = []
 
     def keep(data: Any) -> bool:
         if isinstance(data, bytes) and QR_MIN_BYTES <= len(data) <= QR_MAX_BYTES:
             images.append(data)
-        return len(images) >= QR_MAX_IMAGES
+        return len(images) >= QR_MAX_INSPECTED
 
     for part in msg.walk():
         if part.get_content_maintype() != "image":
@@ -394,6 +410,28 @@ def eml_inline_images(raw_bytes: bytes) -> list[bytes]:
     return images
 
 
+def qr_candidates(images: list[bytes], header) -> list[bytes]:
+    """The QR_MAX_DECODES images most likely to be a QR code.
+
+    `header` gives (width, height, mode) from the first bytes of an
+    image, or None (ocr.image_header). Images too small or too large on
+    screen are dropped. Roughly square ones come first, those with a
+    handful of colours before the others, then the order of the email.
+    """
+    ranked: list[tuple[bool, bool, int, bytes]] = []
+    for i, data in enumerate(images[:QR_MAX_INSPECTED]):
+        head = header(data)
+        if not head:
+            continue
+        width, height, mode = head
+        if min(width, height) < QR_MIN_SIDE or width * height > QR_MAX_PIXELS:
+            continue
+        square = 0.8 <= width / height <= 1.25
+        ranked.append((not square, mode not in _FEW_COLOURS, i, data))
+    ranked.sort(key=lambda r: r[:3])
+    return [r[3] for r in ranked[:QR_MAX_DECODES]]
+
+
 def inline_qr_urls(raw_bytes: bytes) -> list[str]:
     """The links of the QR codes found in the inline images of a .eml.
 
@@ -406,12 +444,14 @@ def inline_qr_urls(raw_bytes: bytes) -> list[str]:
         logger.warning("QR decoding not available: %s", type(e).__name__)
         return []
     payloads: list[str] = []
-    for data in eml_inline_images(raw_bytes):
+    deadline = time.monotonic() + QR_SECONDS
+    for data in qr_candidates(eml_inline_images(raw_bytes), ocr.image_header):
+        if time.monotonic() >= deadline:
+            logger.info("QR decoding stopped after %.1f s", QR_SECONDS)
+            break
         try:
             img = ocr.load_image(data)
         except Exception:
-            continue
-        if min(img.size) < QR_MIN_SIDE:
             continue
         payloads += ocr.decode_qr(img)
     return ocr.qr_urls(payloads)[:QR_MAX_URLS]

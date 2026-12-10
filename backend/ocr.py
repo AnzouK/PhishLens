@@ -110,6 +110,19 @@ def _downscale(img: Image.Image) -> Image.Image:
     return img.resize((max(1, int(w * ratio)), max(1, int(h * ratio))))
 
 
+def image_header(raw: bytes) -> tuple[int, int, str] | None:
+    """Return (width, height, colour mode) as the first bytes of an image
+    declare them, without decoding the picture. None when it cannot be read."""
+    if not _PIL_OK:
+        return None
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            width, height = img.size
+            return (int(width), int(height), str(img.mode)) if width > 0 and height > 0 else None
+    except Exception:
+        return None
+
+
 def load_image(raw: bytes) -> Image.Image:
     """Decode image bytes into an RGB Pillow image, size-capped.
 
