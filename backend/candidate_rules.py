@@ -348,12 +348,15 @@ def _owned_by_a_brand(org: str) -> bool:
 
 def link_text(text: Any) -> str:
     """A link's text as it is read: invisible characters removed, letters
-    of other alphabets that look like Latin ones and full-width forms
-    read as the letters they show (the folding of the display-name
-    check), spaces collapsed, lower case, THEN cut to
+    of other alphabets that look like Latin ones, full-width forms and
+    dots of other scripts read as what they show (the folding of the
+    display-name check), spaces collapsed, lower case, THEN cut to
     MAX_LINK_TEXT_CHARS."""
     text = without_invisible(str(text or "")[:MAX_RAW_LINK_TEXT_CHARS])
     text = unicodedata.normalize("NFKC", text).translate(_CONFUSABLES)
+    # Browsers read the ideographic full stop as the dot of a host name
+    # (the half-width one became it just above).
+    text = text.replace("\u3002", ".")
     return " ".join(text.split())[:MAX_LINK_TEXT_CHARS].lower()
 
 
@@ -502,9 +505,15 @@ def deceptive_links(pairs: list[tuple[str, str]], own: str = "", proven: bool = 
             own_claim = False
         if not whole and not own_claim and login_phrase(text):
             in_address = True
-        into = decides if whole or in_address else with_wording
-        if url not in decides and url not in with_wording:
-            into.append(url)
+        if whole or in_address:
+            # A second link to the same target may decide where a first
+            # one only mentioned the brand in a sentence.
+            if url in with_wording:
+                with_wording.remove(url)
+            if url not in decides:
+                decides.append(url)
+        elif url not in decides and url not in with_wording:
+            with_wording.append(url)
     return Deceptive(tuple(decides), tuple(with_wording))
 
 
@@ -705,12 +714,12 @@ def eml_link_texts(raw_bytes: bytes) -> list[tuple[str, str]]:
             budget -= read
             if budget <= 0:
                 return pairs
-            if "." not in raw:
-                continue
             # Cleaned first, cut after: zero-width characters in front of
-            # "paypal.com" must not push it past the cut.
+            # "paypal.com" must not push it past the cut. The dot is looked
+            # for in the cleaned text, where a full-width or one-dot-leader
+            # dot has become an ordinary one.
             text = link_text(raw)
-            if mismatch(text, url):
+            if "." in text and mismatch(text, url):
                 pairs.append((text, url))
                 if len(pairs) >= MAX_LINK_TEXTS * 10:
                     return pairs

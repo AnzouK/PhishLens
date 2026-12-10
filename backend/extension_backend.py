@@ -44,13 +44,13 @@ from dataclasses import dataclass, field
 from email.utils import getaddresses, parseaddr
 from typing import Annotated, Any
 
-import candidate_rules
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 
+import candidate_rules
 import feedback
 import fusion
 import settings

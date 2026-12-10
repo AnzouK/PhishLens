@@ -56,7 +56,14 @@ from known_domains import (
     WELL_KNOWN,
 )
 from link_alignment import authority_of, browser_path, browser_url, ip_host, link_host
-from sender_trust import _BAIT_WORDS, _ORDINARY_NAMES, _brand_owns, _label_resembles, _label_shows
+from sender_trust import (
+    _BAIT_WORDS,
+    _DISPLAY_ONLY,
+    _ORDINARY_NAMES,
+    _brand_owns,
+    _label_resembles,
+    _label_shows,
+)
 
 FEATURES_VERSION = 3
 
@@ -71,12 +78,13 @@ ALL_BRANDS: dict[str, frozenset[str]] = {**BRANDS, **EXTRA_BRANDS}
 # The names looked for as whole tokens: a brand's name when it is one
 # word of three letters or more ("paypal", "dhl"; "la poste" is two
 # words and is found through "laposte"), and the long labels it sends
-# from ("laposte", "ubagroup").
+# from ("laposte", "ubagroup"). A label that is an ordinary word
+# ("sterling") is left out, as the rules leave it out.
 BRAND_NAMES: dict[str, frozenset[str]] = {
     brand: frozenset(
         n
         for n in {brand, *(d for d in domains if "." not in d and len(d) >= 6)}
-        if len(n) >= 3 and n.replace("-", "").isalnum()
+        if len(n) >= 3 and n.replace("-", "").isalnum() and n not in _DISPLAY_ONLY
     )
     for brand, domains in ALL_BRANDS.items()
 }

@@ -26,7 +26,6 @@ from tests.conftest import import_extension_backend  # noqa: E402
 
 eb = import_extension_backend()
 import candidate_rules as cr  # noqa: E402
-
 import fusion  # noqa: E402
 import known_domains  # noqa: E402
 import sender_trust as st  # noqa: E402
@@ -1806,3 +1805,33 @@ def test_lang_calibration_decides_an_attachment_with_the_threshold_of_its_langua
     # English keeps its own threshold, 0.9.
     scores(text=0.92)
     assert attachment(client, ENGLISH)["high_confidence_override"] is True
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "\uff50\uff41\uff59\uff50\uff41\uff4c\uff0e\uff43\uff4f\uff4d",  # full-width, dot included
+        "paypal\u2024com",  # a one-dot leader for the dot
+        "paypal\u3002com",  # an ideographic full stop
+    ],
+)
+def test_a_dot_that_only_looks_like_one_is_read_in_an_eml_too(shown):
+    """The ordinary dot only exists once the text is cleaned: the .eml
+    reader must not drop the link before that."""
+    evil = "https://evil.example/x"
+    raw = base64.b64decode(eml(html=f'<a href="{evil}">{shown}</a>'))
+    pairs = cr.eml_link_texts(raw)
+    assert [url for _text, url in pairs] == [evil]
+    assert cr.deceptive_links(pairs).decides == (evil,)
+
+
+def test_a_bare_address_decides_even_after_a_mention_of_the_same_target():
+    """An article-style mention first, the lure second, same target: the
+    second link decides, whatever the order."""
+    evil = "https://evil.example/x"
+    mention = ("Why paypal.com changed its fees", evil)
+    bare = ("https://www.paypal.com/signin", evil)
+    for pairs in ([mention, bare], [bare, mention]):
+        found = cr.deceptive_links(pairs)
+        assert found.decides == (evil,) and found.with_wording == (), pairs
+    assert cr.deceptive_links([mention]).with_wording == (evil,)

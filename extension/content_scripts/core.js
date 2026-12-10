@@ -498,7 +498,7 @@ const ADDRESS_TEXT_RE = /^(?:https?:\/\/)?(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(
 const DOMAIN_IN_TEXT_RE = /(?<![\w@.-])(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?![\w-])/g;
 const MAX_LINK_TEXTS = 20;
 const MAX_LINK_TEXT_CHARS = 200;
-const MAX_DOMAINS_PER_TEXT = 5;
+const MAX_DOMAINS_PER_TEXT = 40;
 const FILE_NAME_EXTS = new Set(PhishLensConstants.FILE_NAME_EXTS);
 const QUIET_LINK_HOSTS = PhishLensConstants.QUIET_LINK_HOSTS;
 
@@ -521,8 +521,10 @@ function shownHosts(text) {
             return [];
         }
     }
-    return (lower.match(DOMAIN_IN_TEXT_RE) || []).slice(0, MAX_DOMAINS_PER_TEXT)
-        .filter((d) => !isFileName(d)).map((d) => d.replace(/^www\./, ""));
+    // File names are dropped before the cut, so that a few of them in
+    // front of a domain do not use up its place.
+    return (lower.match(DOMAIN_IN_TEXT_RE) || []).filter((d) => !isFileName(d))
+        .slice(0, MAX_DOMAINS_PER_TEXT).map((d) => d.replace(/^www\./, ""));
 }
 
 // `senderEmail`, when the page shows one, is only used for the order:
@@ -541,7 +543,7 @@ PL.linkTextsOf = function linkTextsOf(el, senderEmail = "") {
         // Compatibility form first: full-width letters and dots read as
         // the plain ones they show, as the server reads them.
         const text = PL.withoutInvisible((anchors[i].textContent || "").slice(0, 20000).normalize("NFKC"))
-            .replace(/\s+/g, " ").trim().slice(0, MAX_LINK_TEXT_CHARS);
+            .replace(/\u3002/g, ".").replace(/\s+/g, " ").trim().slice(0, MAX_LINK_TEXT_CHARS);
         if (text.length < 4 || !text.includes(".")) continue;
         const href = linkHref(anchors[i]);
         if (!/^https?:\/\//i.test(href)) continue;
@@ -558,8 +560,10 @@ PL.linkTextsOf = function linkTextsOf(el, senderEmail = "") {
         // secure.bank.example): nothing to report.
         const same = (host) => under(host, target) || under(target, host);
         if (shown.every(same)) continue;
-        // The same text over the same host twice says nothing more.
-        const key = `${shown.join(" ")} ${target}`;
+        // The same text over the same host twice says nothing more. The
+        // key is the text itself, not the names in it: a bare address and
+        // a sentence naming the same site are judged differently.
+        const key = `${text.toLowerCase()} ${target}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const quiet = QUIET_LINK_HOSTS.some((h) => under(target, h))

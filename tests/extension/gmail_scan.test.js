@@ -299,3 +299,27 @@ test("a Gmail scan sends the extensions of the attachment tiles", async () => {
     // The attachment scan itself is triggered as before: not by this.
     assert.equal(attachmentClicks(), 0);
 });
+
+test("file names in front of a domain do not take its place in a link text", () => {
+    const { PL, view, doc } = page([{ email: "a@b.example" }]);
+    link(view, "a.pdf b.pdf c.pdf d.pdf e.pdf Sign in at paypal.com", "https://evil.example/files", doc);
+    link(view, "evil.example evil.example evil.example evil.example evil.example paypal.com",
+        "https://evil.example/again", doc);
+    link(view, "paypal\u3002com", "https://evil.example/dot", doc);   // an ideographic full stop
+    const texts = [...PL.linkTextsOf(view.querySelector(".a3s"))].map((t) => t.url);
+    assert.deepEqual([...texts], [
+        "https://evil.example/files", "https://evil.example/again", "https://evil.example/dot",
+    ]);
+});
+
+test("a bare address is sent even after a sentence naming the same site and host", () => {
+    const { PL, view, doc } = page([{ email: "a@b.example" }]);
+    link(view, "Why paypal.com changed its fees", "https://evil.example/blog", doc);
+    link(view, "https://www.paypal.com/signin", "https://evil.example/login", doc);
+    link(view, "https://www.paypal.com/signin", "https://evil.example/login", doc);   // the same again
+    const texts = JSON.parse(JSON.stringify(PL.linkTextsOf(view.querySelector(".a3s"))));
+    assert.deepEqual(texts, [
+        { text: "Why paypal.com changed its fees", url: "https://evil.example/blog" },
+        { text: "https://www.paypal.com/signin", url: "https://evil.example/login" },
+    ]);
+});
