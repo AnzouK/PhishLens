@@ -1340,3 +1340,79 @@ def test_lang_calibration_decides_with_the_threshold_of_the_language(
     assert res["verdict"] == "safe" and res["forced_by"] == []
     scores(text=0.96)
     assert post(client, **scan)["forced_by"] == ["confident_text"]
+
+
+def split_words(text: str) -> str:
+    """A zero-width space inside every word of two letters or more: the
+    text shows the same and holds no word of any language as written."""
+    return " ".join(w[:1] + "\u200b" + w[1:] if len(w) > 1 else w for w in text.split())
+
+
+def test_lang_calibration_reads_one_language_for_the_temperature_and_the_threshold(
+    client, scores, on, monkeypatch
+):
+    """text_agent read the language of the text as shown, /analyse that
+    of the text as written: a padded French text got the French
+    temperature and the threshold of "other"."""
+    import language
+
+    padded = split_words(FRENCH)
+    assert language.detect_language(padded)["code"] != "fr"
+    assert tm.reading_language(padded) == tm.reading_language(FRENCH) == "fr"
+    meta = {"normalize": False, "max_length": 256, "temperature": 1.0, "override_threshold": 0.7}
+    monkeypatch.setattr(tm, "STATE", {"meta": {**meta, "per_language": PER_LANGUAGE}})
+    on("TEXT_LANG_CALIBRATION")
+    scan = {"raw_text": padded, "sender_email": "info@unknownco.example"}
+    scores(text=0.90)  # over the 0.8 of "other", under the 0.95 of French
+    res = post(client, **scan)
+    assert res["verdict"] == "safe" and res["forced_by"] == []
+    scores(text=0.96)
+    assert post(client, **scan)["forced_by"] == ["confident_text"]
+
+
+def test_lang_calibration_the_text_agent_and_the_callers_ask_for_the_same_reading(
+    model, on, monkeypatch
+):
+    meta, asked = model
+    meta["per_language"] = PER_LANGUAGE
+    on("TEXT_LANG_CALIBRATION")
+    read: list[str] = []
+    import language
+
+    real = language.detect_language
+    monkeypatch.setattr(language, "detect_language", lambda t: read.append(t) or real(t))
+    padded = split_words(FRENCH)
+    tm.text_agent(padded)
+    assert set(asked) == {2.0}  # the French temperature
+    assert tm.override_threshold(tm.reading_language(padded)) == 0.95
+    assert set(read) == {FRENCH}  # always the text as shown
+
+
+def attachment(client, text: str) -> dict:
+    eb._RESULT_CACHE.clear()
+    r = client.post(
+        "/analyse_attachment",
+        json={"content_b64": base64.b64encode(text.encode()).decode(), "filename": "note.txt"},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("pad", [False, True], ids=["plain", "padded"])
+def test_lang_calibration_decides_an_attachment_with_the_threshold_of_its_language(
+    client, scores, on, monkeypatch, pad
+):
+    meta = {"normalize": False, "max_length": 256, "temperature": 1.0, "override_threshold": 0.7}
+    monkeypatch.setattr(tm, "STATE", {"meta": {**meta, "per_language": PER_LANGUAGE}})
+    text = split_words(FRENCH) if pad else FRENCH
+    scores(text=0.90)
+    off = attachment(client, text)
+    assert off["verdict"] == "phishing" and off["high_confidence_override"] is True
+    on("TEXT_LANG_CALIBRATION")
+    res = attachment(client, text)  # French needs 0.95 with this model
+    assert res["verdict"] == "safe" and res["high_confidence_override"] is False
+    scores(text=0.96)
+    assert attachment(client, text)["high_confidence_override"] is True
+    # English keeps its own threshold, 0.9.
+    scores(text=0.92)
+    assert attachment(client, ENGLISH)["high_confidence_override"] is True

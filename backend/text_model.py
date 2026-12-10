@@ -395,6 +395,19 @@ def language_values(lang: str | None) -> dict[str, float]:
     return values
 
 
+def reading_language(text: str) -> str:
+    """The language code TEXT_LANG_CALIBRATION reads a text in.
+
+    Worked out on the text as shown, invisible characters removed: with
+    a zero-width space inside each word, the text as written has no word
+    of any language. text_agent takes the temperature from this, and the
+    callers the threshold, so both always come from the same language.
+    """
+    from language import detect_language
+
+    return detect_language(without_invisible(text or ""))["code"]
+
+
 def override_threshold(lang: str | None = None) -> float:
     """Text score from which the text agent alone can force the phishing
     verdict on the default path (calibrated models need a lower one).
@@ -460,11 +473,9 @@ def text_agent(body: str) -> float:
         readings += [r for r in map(_head_and_tail, list(readings)) if r]
     if settings.TEXT_LANG_CALIBRATION and isinstance(_meta().get("per_language"), dict):
         # The language is only worked out for a model that has values
-        # per language, and the same text decides the threshold
-        # (extension_backend passes its language to override_threshold).
-        from language import detect_language
-
-        own = language_values(detect_language(shown)["code"]).get("temperature")
+        # per language, and the same reading decides the threshold
+        # (extension_backend gives reading_language to override_threshold).
+        own = language_values(reading_language(body)).get("temperature")
         if own is not None:
             return float(_score_readings(readings, own)[:, 1].max())
     return float(_score_readings(readings)[:, 1].max())

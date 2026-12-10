@@ -1262,7 +1262,7 @@ async def analyse(request: Request, req: AnalyseRequest):
         # The language of the text the model read, for a model with a
         # threshold per language; None (the usual threshold) otherwise.
         text_override=text_model.override_threshold(
-            detect_language(_model_text(body, headers, ctx))["code"]
+            text_model.reading_language(_model_text(body, headers, ctx))
             if settings.TEXT_LANG_CALIBRATION
             else None
         ),
@@ -1467,7 +1467,7 @@ async def _analyse_attachment(req: AttachmentRequest, client: str = "") -> dict[
         # score decide for a file.
         url_rule_score=structured_agents.url_heuristic(urls, shorteners=False),
         text_override=text_model.override_threshold(
-            detect_language(text)["code"] if settings.TEXT_LANG_CALIBRATION else None
+            text_model.reading_language(text) if settings.TEXT_LANG_CALIBRATION else None
         ),
     )
     _count_verdict(
