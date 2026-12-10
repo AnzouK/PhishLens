@@ -134,6 +134,21 @@ The same benchmark measured the whole system (PhishLens Cloud, November
 | Legitimate, public Apache mailing lists (used while tuning) | 1 of 297 flagged, 0.3% (0.1% to 1.9%) |
 | Legitimate, real personal inboxes (bank, university and service notifications), received after the model's training mail | 0 of 117 flagged, 0.0% (0.0% to 3.2%) |
 
+The largest check so far is on personal mail: everything eight
+mailboxes received between October 15 and November 26, 2026, sorted by
+hand afterwards.
+
+| Mail | Result |
+| --- | --- |
+| Legitimate inbox mail | 14 of 675 flagged, 2.1% (95% CI 1.2% to 3.5%) |
+| Phishing those mailboxes received | 16 of 17 caught, 94.1% (73.0% to 99.0%) |
+
+That is more false alarms than the 117 emails above suggested: the 14
+are survey invitations whose links all lead to a survey service.
+Seventeen phishing emails are too few to say more than "most of them".
+The scores were taken with 2.2.0 and replayed with the rule 2.3.0
+added.
+
 A typical email (about 250 tokens) takes about 190 ms on the server
 (median, CPU only) and a short one about 65 ms, plus the
 threat-intelligence lookups.
@@ -164,21 +179,21 @@ If you'd rather no email leave your computer, run the backend yourself
 
 ## Limitations
 
-English (81.6%) and French (87.2%) are the weakest languages on the
-public benchmark, and some phishing sent from the attacker's own
-DKIM-signed domain still gets through. The false-alarm figures rest on
-a few hundred legitimate emails. The
+- English (81.6%) and French (87.2%) are the weakest languages on the
+  public benchmark.
+- Some phishing sent from the attacker's own DKIM-signed domain still
+  gets through.
+- About 2 in 100 legitimate inbox emails were flagged in the largest
+  check, and the phishing figures from real mailboxes rest on 17
+  emails.
+- Outlook gets less than Gmail: no full headers, attachments or
+  automatic scanning there without Microsoft's mail API.
+- The Hausa interface has not been reviewed by a native speaker yet,
+  and Firefox has no release on addons.mozilla.org.
+
+The
 [known limitations](docs/threat-model.md#residual-risks-and-known-limitations)
 in the threat model list the rest.
-
-Outlook support is thinner than Gmail's for now. Attachments, full
-headers and automatic scanning there will need Microsoft's mail API.
-After that I'd like to add Yahoo Mail, more reviewed real emails and
-user reports for measurement, SHAP next to LIME, and retraining on OCR
-text and QR-code phishing. I also want a multilingual model trained only
-on public data so it can be published, and a Firefox release on
-addons.mozilla.org.
-A native review of the Hausa translation is under way.
 
 ## Contributing
 
@@ -217,10 +232,9 @@ course ended I kept it going, and it is now an independent project with
 no link to the university.
 
 An AI coding assistant helps me write PhishLens. I review and test what
-it changes, and a detection figure is only published once the public
-benchmark has measured it; [evaluation.md](docs/evaluation.md#results)
-includes the worst run so far (130 of 297 legitimate emails flagged in
-mid-October) and what fixed it.
+it changes, and a detection figure is only published once it has been
+measured; [evaluation.md](docs/evaluation.md#results) lists every run,
+the bad ones included.
 
 ### Credits
 
