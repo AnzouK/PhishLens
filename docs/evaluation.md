@@ -32,8 +32,9 @@ and its Safe Browsing quota is shared. If that server has a Safe
 Browsing key, start it with `GSB_CLIENT_HOURLY=0`: the benchmark is one
 client, and past 150 links in an hour its emails would be scored without
 Safe Browsing ([configuration](operations.md#configuration)). The script
-reads `/reputation/stats` before and after the run and warns when links
-were left out.
+reads, in each answer, how many links Safe Browsing did not see
+(`url_reputation.gsb_budget_skipped` and `gsb_unanswered`) and warns at
+the end of the run when there were any.
 
 The phishing side comes from
 [phishing_pot](https://github.com/rf-peixoto/phishing_pot) (real `.eml`
