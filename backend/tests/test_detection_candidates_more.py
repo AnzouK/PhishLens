@@ -1174,6 +1174,33 @@ def test_uk_subsidiaries_own_one_domain_each_not_a_label(on):
     assert not hasattr(known_domains, "EXTRA_BRAND_DOMAINS")
 
 
+@pytest.mark.parametrize("header", ["Airtel <x@airtel.in>", "Airtel <care@mail.airtel.in>"])
+def test_airtel_in_india_is_airtel_whatever_the_settings(header, on, monkeypatch):
+    """A false alarm of the rule that is always on: Airtel writes to its
+    customers in India from airtel.in."""
+    assert st.impersonated_brand(header) is None
+    on("EXTRA_BRANDS")
+    monkeypatch.setattr(settings, "BRAND_CCTLD_STRICT", True)
+    assert st.impersonated_brand(header) is None
+
+
+def test_airtel_owns_that_one_indian_domain_and_no_other(on, monkeypatch):
+    """Written out as a whole domain: the country code is not given to
+    every brand, and the dotted entry is not a name looked for in domains."""
+    assert "in" not in st._HOME_CCTLDS
+    assert st.impersonated_brand("Airtel <x@airtel-in.example>") == "airtel"
+    assert st.impersonated_brand("Airtel <x@airtel.in.evil.example>") == "airtel"
+    assert st.impersonated_brand("PayPal <x@paypal.in>") == "paypal"
+    for extra in (False, True):
+        on("EXTRA_BRANDS", extra)
+        names = {n for group in st._domain_names().values() for n in group}
+        assert "airtel.in" not in names and not any("." in n for n in names)
+        assert st._domain_names()["airtel"] == {"airtel"}
+    monkeypatch.setattr(settings, "IMPERSONATION_DOMAIN_RULE", True)
+    assert st.impersonated_brand("Service <x@airtel-in.example>") == "airtel"
+    assert st.impersonated_brand("Service <x@airtel.in>") is None
+
+
 def test_sterling_is_a_display_name_only(on):
     on("EXTRA_BRANDS")
     names = {n for group in st._domain_names().values() for n in group}

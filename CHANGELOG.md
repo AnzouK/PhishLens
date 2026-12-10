@@ -95,6 +95,9 @@ backend share one version number.
   (`gtbankuk.com`, `zenith-bank.co.uk`) is no longer taken for an
   impostor of the bank: the two domains are listed as theirs. The same
   names on any other domain are still flagged.
+- Mail from Airtel in India (`airtel.in`) is no longer taken for an
+  impostor of Airtel: that domain is listed as its own. The country
+  code is not opened to the other brands.
 - An HTML email sent whole (`.eml`, Gmail's original) is parsed once
   for its text and its links instead of twice. The result is the same;
   a newsletter with 300 links is read in about 32 ms instead of 51.

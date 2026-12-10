@@ -121,7 +121,9 @@ BRANDS: dict[str, frozenset[str]] = {
         "first bank": "firstbanknigeria fbnholdings",
         "uba": "ubagroup",
         "mtn": "mtn mtnonline",
-        "airtel": "airtel",
+        # Airtel's home market is India, and "in" is not a country code
+        # every brand owns its name under: only that one domain is listed.
+        "airtel": "airtel airtel.in",
         "jumia": "jumia",
         "opay": "opay opayweb",
         "palmpay": "palmpay",
