@@ -268,6 +268,7 @@ instance's memory, exactly like the download it replaces.
 | `CRYPTO_LINK_RULE` | `1` | Flag a DKIM-signed or DMARC-verified sender (`crypto_verified` and `dmarc_verified` paths) whose links all lead elsewhere and whose wording looks like phishing |
 | `METADATA_MODEL_ENABLED` | `0` | The trained header model; off because it flags most modern legitimate headers. While off, its file is not downloaded or loaded |
 | `MODEL_CACHE_DIR` / `AGENTS_CACHE_DIR` | empty | Folders to copy the text model and the agents from at startup instead of downloading them; see [Start without Hugging Face](#start-without-hugging-face) |
+| `URL_AGENT_V2` / `URL_AGENT_V2_PATH` | `0` / empty | The second URL agent, which scores every link of an email; see [The second URL agent](#the-second-url-agent) |
 | `AGENTS_ALLOW_PICKLE` | `0` | `1` also loads pickle (joblib) agents, which run code when loaded; only for an old local copy never converted to skops (`scripts/convert_agents_to_skops.py`). Deprecated: it will be removed in the next major version, and the server logs a warning at startup while it is on |
 | `RATE_LIMIT_ANALYSE` | `30/minute` | Per IP; also `RATE_LIMIT_ATTACHMENT`, `RATE_LIMIT_EXPLAIN`, `RATE_LIMIT_FEEDBACK` |
 | `MAX_CONCURRENT_EXPLAIN` / `MAX_CONCURRENT_ATTACHMENT` | `2` / `2` | Explanations and attachment analyses one process runs at a time, whoever asks; one more gets `503` with `Retry-After: 5` at once instead of queueing. `0` removes the limit. The defaults suit the 2 vCPU of PhishLens Cloud; on a machine with more cores raise both (about half the cores each is a safe start), or users get `503` while cores sit idle |
@@ -314,6 +315,36 @@ the server logs them at startup.
 | `EXTRA_BRANDS` | The impersonation check also knows the names of `EXTRA_BRANDS` (URSSAF, Doctolib, SNCF with SNCF Voyageurs and OUIGO, CIC, LCL, Revolut, FCMB, Wema Bank, Sterling Bank). The rules that read a brand in a domain (`IMPERSONATION_DOMAIN_RULE`, `BRAND_IN_LINK_RULE`, `DECEPTIVE_LINK_TEXT_RULE`) get the same names, except Sterling, an ordinary word, which only counts as a display name | Senders that show one of these names without being the brand (a works council "CIC", a reseller); a sending domain of the brand missing from the table (for CIC only `cic.fr` could be confirmed, not the domains of its group) |
 | `TEXT_MAX_LENGTH` | A number of tokens (512 at most) the text model reads instead of the 256 of its metadata file; `0` keeps the model's own number. An alternative to `TEXT_HEAD_TAIL`, not a complement: measure one against the other, not both together. `/health` shows the number in use under `text_model.max_length` | The same long legitimate mail as `TEXT_HEAD_TAIL`, and the time per scan on long emails: one input twice as long costs more than twice the time on a CPU. The model was trained on 256 tokens, so scores past that point are outside what it was measured on |
 | `TEXT_LANG_CALIBRATION` | The temperature and the override threshold of the text model are read per language (`en`, `fr`, `other`) from the `per_language` block of the model's metadata file (`phishlens_text_agent.json`), when the model has one, for emails and for attachments. The language is that of the text as shown, invisible characters removed, for both values. Without the block, or for a value that cannot be used, the model's usual values apply. No published model has the block yet | Only with a model fine-tuned and calibrated per language: false alarms and phishing caught per language against the same model with the setting off. The "Why?" panel still uses the model's usual temperature |
+
+### The second URL agent
+
+The first URL model only scores links written out in the text of an
+email, because that is what it was trained on; a link behind a button
+gets the rule score. `URL_AGENT_V2=1` puts a second model in its place,
+trained on recent addresses with the features of
+`backend/url_features_v2.py`, which reads one address at a time and so
+scores every link, hidden ones included (30 links per email at most, the
+first of each host before a second of any; links to large known sites
+keep the rule score). It is off, like the detection candidates and for
+the same reason: it moves the link score of most emails, so it waits for
+a benchmark on real mail.
+
+The model file is `url_agent_v2.skops`. It is looked for like the other
+agents: the path in `URL_AGENT_V2_PATH`, then `AGENTS_CACHE_DIR`, then
+the agents repository on Hugging Face (`HF_AGENTS_REPO`), with the same
+type allowlist and never as a pickle. No such file is published yet.
+When the setting is on and the file is missing, does not load, or was
+trained on other features (another list of names, another count, another
+`features_version`), the server logs a warning that says which, and
+works as without the setting. `/health` then shows
+`"url_agent_v2": "not_loaded"`; with the model in service it shows
+`"in_service"`, `agents.url` is `model_v2`, and each answer of
+`/analyse` has `agents.url.source: model_v2`.
+
+What does not change: the link score alone still never decides. On the
+`default` path it needs a threat-intelligence hit or a strong link sign,
+as before; the second agent only gives hidden links a score worth that
+name, which the fused score and `HIGH_ABUSE_TLD_RULE` then read.
 
 ## Observe
 

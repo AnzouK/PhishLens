@@ -800,9 +800,21 @@ def health():
         # Only when a detection candidate is switched on (settings.py), so
         # a benchmark run records what it measured.
         **({"detection_candidates": on} if (on := detection_candidates()) else {}),
+        # Only when URL_AGENT_V2 is asked for: whether its model is the
+        # one in service, or the first model was kept (file missing or
+        # refused; the reason is in the log).
+        **(
+            {"url_agent_v2": "in_service" if structured_agents.url_v2_ready() else "not_loaded"}
+            if settings.URL_AGENT_V2
+            else {}
+        ),
         "agents": {
             "text": "model" if text_model.STATE else "not_loaded",
-            "url": "model" if structured_agents.url_model_ready() else "rules",
+            "url": "model_v2"
+            if structured_agents.url_v2_ready()
+            else "model"
+            if structured_agents.url_model_ready()
+            else "rules",
             "metadata": "model" if structured_agents.metadata_model_ready() else "rules",
         },
         # Which text model runs and how its input and scores are handled.
@@ -1079,6 +1091,9 @@ def _agents_block(
 ) -> dict[str, dict[str, Any]]:
     if not urls:
         url_source = "none"
+    elif structured_agents.url_v2_ready():
+        # Every link was scored, hidden ones included (URL_AGENT_V2).
+        url_source = "model_v2"
     elif structured_agents.url_model_ready() and set(urls) & set(urls_in_text(body)):
         url_source = "model"
     else:

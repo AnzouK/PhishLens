@@ -55,6 +55,15 @@ HF_AGENTS_REVISION = os.environ.get("HF_AGENTS_REVISION") or None  # see HF_MODE
 # agents folder.
 _cache_dir = os.environ.get("AGENTS_CACHE_DIR", "").strip()
 AGENTS_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
+# The second URL agent: a model retrained on recent addresses with the
+# features of url_features_v2.py, published as url_agent_v2.skops in the
+# agents repository (or read from URL_AGENT_V2_PATH). On, and with the
+# file there, it scores every link of an email, those hidden behind a
+# button included, in place of the first forest, which only reads links
+# written in the text. Without the file, or with one trained on other
+# features, the server says so and keeps the first model. Off until a
+# benchmark on real mail (docs/operations.md, "The second URL agent").
+URL_AGENT_V2 = os.environ.get("URL_AGENT_V2", "0") == "1"
 # skops files are loaded with a type allowlist. Pickle (joblib) runs code
 # when loaded, so it is refused unless AGENTS_ALLOW_PICKLE=1 (only for an
 # old local copy of the agents that was never converted). Deprecated: the

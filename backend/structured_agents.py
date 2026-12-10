@@ -41,6 +41,13 @@ AGENTS_DIR = Path("./agents")
 _URL_AGENT = None
 _METADATA_AGENT = None
 _FEATURE_EXTRACT = None
+# The second URL agent (settings.URL_AGENT_V2), or None: then url_agent
+# works as it does without the setting.
+_URL_AGENT_V2 = None
+URL_AGENT_V2_STEM = "url_agent_v2"
+# Links of one email the second agent scores: the first link of each
+# host, then the others, in the order of the list (visible links first).
+URL_V2_MAX_LINKS = 30
 # Agent files copied from the cache by this process and not loaded yet:
 # if one does not load, _init_agent removes it and asks Hugging Face
 # instead.
@@ -108,7 +115,8 @@ def _resolve_agent_file(stem: str, env_var: str) -> Path | None:
     path = _cache_fetch(f"{stem}.skops") or _hf_fetch(f"{stem}.skops")
     if path:
         return path
-    if AGENTS_ALLOW_PICKLE:
+    # The second URL agent was never published as a pickle file.
+    if AGENTS_ALLOW_PICKLE and stem != URL_AGENT_V2_STEM:
         path = _hf_fetch(f"{stem}.joblib")
         if path:
             logger.warning(
@@ -246,6 +254,38 @@ def strong_link_sign(urls: list[str]) -> bool:
     return False
 
 
+def v2_links(urls: list[str]) -> list[str]:
+    """The links the second agent scores: at most URL_V2_MAX_LINKS, the
+    first link of each host before a second link of any, so that forty
+    links to one newsletter host do not push the one lure out. Links to
+    large known sites are left to the rules, as for the first model."""
+    first: dict[str, str] = {}
+    later: list[str] = []
+    for u in dict.fromkeys(urls):
+        if well_known_link(u):
+            continue
+        host = _host(u)
+        if host in first:
+            later.append(u)
+        else:
+            first[host] = u
+    return [*first.values(), *later][:URL_V2_MAX_LINKS]
+
+
+def _url_agent_v2_score(urls: list[str]) -> float:
+    """The highest phishing probability the second agent gives a link,
+    over the rule score of all of them: like the first model, it can
+    raise the rule score and never lower it."""
+    score = url_heuristic(urls)
+    links = v2_links(urls)
+    if links:
+        import url_features_v2
+
+        rows = [url_features_v2.vector(u) for u in links]
+        score = max(score, float(_URL_AGENT_V2.predict_proba(rows)[:, 1].max()))
+    return score
+
+
 def url_agent(urls: list[str], body_text: str = "") -> float:
     """Return the URL score.
 
@@ -257,11 +297,20 @@ def url_agent(urls: list[str], body_text: str = "") -> float:
     wikipedia.org/wiki/...), and feeding it hidden targets flagged nearly
     every HTML email. The caller still checks those URLs against threat
     intelligence, which is where most of their value is.
+
+    With URL_AGENT_V2 on and its model loaded, that forest is not used:
+    the second agent reads one address at a time and scores every link,
+    written or hidden (_url_agent_v2_score).
     """
     # Return early with no links. On an all-zero feature vector the forest
     # outputs a high probability.
     if not urls:
         return 0.05
+    if _URL_AGENT_V2 is not None:
+        try:
+            return _url_agent_v2_score(urls)
+        except Exception as e:
+            logger.warning("url_agent v2 failed (%s); first model and rules used", e)
     # Compare URLs as urls_in_text normalises them ("HTTPS://", "www.", a
     # trailing dot), not character for character.
     written = set(urls_in_text(body_text))
@@ -325,12 +374,63 @@ def metadata_agent(headers: dict[str, str], raw_email: bytes | None = None) -> f
     return min(score, 1.0)
 
 
+def _check_v2(agent) -> None:
+    """Refuse a file that was not trained on the features this server
+    computes: another list of names, another count, another version."""
+    import url_features_v2
+
+    names = list(url_features_v2.FEATURE_NAMES)
+    if list(agent.feature_names) != names:
+        raise ValueError(
+            f"its {len(agent.feature_names)} features are not the {len(names)} of "
+            "url_features_v2.py, in the same order"
+        )
+    for part in (agent.scaler, agent.model):
+        count = getattr(part, "n_features_in_", len(names))
+        if count != len(names):
+            raise ValueError(f"{type(part).__name__} expects {count} features, not {len(names)}")
+    version = (agent.training_history or {}).get("features_version")
+    if version != url_features_v2.FEATURES_VERSION:
+        raise ValueError(
+            f"it was trained on features version {version!r}, this server computes "
+            f"version {url_features_v2.FEATURES_VERSION}"
+        )
+
+
+def _init_url_v2():
+    """Load the second URL agent, or return None with a warning that says
+    why: the setting was asked for, so its absence must be seen."""
+    from rf_agent import RandomForestAgent
+
+    agent = _init_agent(URL_AGENT_V2_STEM, "URL_AGENT_V2_PATH", RandomForestAgent)
+    if agent is None:
+        logger.warning(
+            "URL_AGENT_V2 is on but %s.skops was not found or did not load: the first URL "
+            "model and the rules are used, as without the setting.",
+            URL_AGENT_V2_STEM,
+        )
+        return None
+    try:
+        _check_v2(agent)
+    except Exception as e:
+        logger.warning(
+            "URL_AGENT_V2 is on but %s.skops is refused (%s): the first URL model and the "
+            "rules are used, as without the setting.",
+            URL_AGENT_V2_STEM,
+            e,
+        )
+        return None
+    logger.info("Second URL agent in service: every link is scored, hidden ones included.")
+    return agent
+
+
 def load() -> None:
     """Load the feature extractor and any trained agents that are available.
 
     Whatever is missing falls back to the rules.
     """
-    global _URL_AGENT, _METADATA_AGENT, _FEATURE_EXTRACT
+    global _URL_AGENT, _METADATA_AGENT, _FEATURE_EXTRACT, _URL_AGENT_V2
+    _URL_AGENT_V2 = None
     if AGENTS_ALLOW_PICKLE:
         # Said at every start while it is on, whether or not a pickle
         # file ends up being loaded, so nobody learns it at the upgrade.
@@ -357,10 +457,19 @@ def load() -> None:
             logger.info("No trained agents loaded: rule-based fallbacks only.")
     except Exception as e:
         logger.warning("Feature extractor init failed, rules only: %s", e)
+    if settings.URL_AGENT_V2:
+        try:
+            _URL_AGENT_V2 = _init_url_v2()
+        except Exception as e:
+            logger.warning("URL_AGENT_V2 is on but its model could not be set up: %s", e)
 
 
 def url_model_ready() -> bool:
     return _URL_AGENT is not None and _FEATURE_EXTRACT is not None
+
+
+def url_v2_ready() -> bool:
+    return _URL_AGENT_V2 is not None
 
 
 def metadata_model_ready() -> bool:
