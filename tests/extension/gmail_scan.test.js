@@ -210,6 +210,45 @@ test("at most twenty link texts are sent, the server's own limit", () => {
     assert.deepEqual([...PL.linkTextsOf(null)], []);
 });
 
+test("the name of a file as a link's text is not an address", () => {
+    const { PL, view, doc } = page([{ email: "a@b.example" }]);
+    const names = ["report.pdf", "invoice.docx", "app.py", "photo.jpg", "README.md", "index.html", "core.js", "Node.js", "archive.zip"];
+    names.forEach((name, i) => link(view, name, `https://files.example/d/${i}`, doc));
+    link(view, "Download report.pdf here", "https://files.example/d/x", doc);
+    assert.deepEqual([...PL.linkTextsOf(view.querySelector(".a3s"))], []);
+    // Written as an address, or on an ending kept as a domain, it is sent.
+    link(view, "https://update.zip/now", "https://evil.example/1", doc);
+    link(view, "www.report.pdf", "https://evil.example/2", doc);
+    link(view, "claude.ai", "https://evil.example/3", doc);
+    link(view, "paypal.com/invoice.pdf", "https://evil.example/4", doc);
+    const sent = PL.linkTextsOf(view.querySelector(".a3s")).map((t) => t.text);
+    assert.deepEqual([...sent], ["https://update.zip/now", "www.report.pdf", "claude.ai", "paypal.com/invoice.pdf"]);
+});
+
+test("file names and links the server leaves alone do not take the lure's place", () => {
+    const { PL, view, doc } = page([{ email: "news@shop.example" }]);
+    for (let i = 0; i < 25; i++) link(view, `report-${i}.pdf`, `https://files.example/${i}`, doc);
+    // Targets on a click tracker or a known site, and texts that only
+    // show the sender's own domain: sent after the others.
+    for (let i = 0; i < 12; i++) link(view, `partner${i}.example`, `https://u${i}.ct.sendgrid.net/ls/click`, doc);
+    for (let i = 0; i < 12; i++) link(view, `partner${i}.example`, `https://www.linkedin.com/company/p${i}`, doc);
+    for (let i = 0; i < 12; i++) link(view, "www.shop.example", `https://t${i}.unlisted.example/c`, doc);
+    link(view, "www.paypal.com", "https://evil.example/x", doc);
+    const texts = PL.linkTextsOf(view.querySelector(".a3s"), "news@shop.example");
+    assert.equal(texts.length, 20);
+    assert.deepEqual({ ...texts[0] }, { text: "www.paypal.com", url: "https://evil.example/x" });
+    // Without the sender, its own address over another host is a pair like any other.
+    assert.notEqual(PL.linkTextsOf(view.querySelector(".a3s"))[0].text, "www.paypal.com");
+});
+
+test("the same text over the same host is sent once", () => {
+    const { PL, view, doc } = page([{ email: "a@b.example" }]);
+    for (let i = 0; i < 30; i++) link(view, "site.example", `https://evil.example/${i}`, doc);
+    link(view, "www.paypal.com", "https://evil.example/x", doc);
+    const texts = PL.linkTextsOf(view.querySelector(".a3s"));
+    assert.deepEqual([...texts.map((t) => t.text)], ["site.example", "www.paypal.com"]);
+});
+
 test("the end of an attachment's name is all that is read from it", () => {
     const { PL } = page([{ email: "a@b.example" }]);
     const cases = {

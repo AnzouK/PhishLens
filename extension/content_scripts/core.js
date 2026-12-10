@@ -489,7 +489,7 @@ PL.linkGroupsOf = function linkGroupsOf(el, hidden = PL.hiddenParts(el)) {
 // is an address ("www.bank.example") or holds one ("Sign in at
 // bank.example"), and the target is on another host. Only those are
 // returned, as { text, url }, so most emails send none. The server reads
-// the same two shapes in a .eml (backend/candidate_rules.shown_domain)
+// the same two shapes in a .eml (backend/candidate_rules.shown_site)
 // with the same limits: 20 links, 200 characters of text. It decides
 // whether the two are really different organisations, keeps a domain
 // inside a sentence only when it is a known brand's, and only reads any
@@ -499,25 +499,45 @@ const DOMAIN_IN_TEXT_RE = /(?<![\w@.-])(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?![
 const MAX_LINK_TEXTS = 20;
 const MAX_LINK_TEXT_CHARS = 200;
 const MAX_DOMAINS_PER_TEXT = 5;
+const FILE_NAME_EXTS = new Set(PhishLensConstants.FILE_NAME_EXTS);
+const QUIET_LINK_HOSTS = PhishLensConstants.QUIET_LINK_HOSTS;
+
+// "report.pdf", "app.py", "Node.js": the name of a file, not a site,
+// unless it is written behind "www." (or "http(s)://", checked by the
+// caller). Same rule as the server's.
+const isFileName = (host) => !host.startsWith("www.") && FILE_NAME_EXTS.has(host.split(".").pop());
+const under = (host, domain) => host === domain || host.endsWith(`.${domain}`);
 
 // The hosts a link text shows, without "www.": the host of a text that
 // is an address, or the first domain names inside a longer text.
 function shownHosts(text) {
     const lower = text.toLowerCase();
     if (ADDRESS_TEXT_RE.test(lower)) {
+        const scheme = /^https?:\/\//.test(lower);
         try {
-            return [new URL(/^https?:\/\//.test(lower) ? lower : `http://${lower}`).hostname.replace(/^www\./, "")];
+            const host = new URL(scheme ? lower : `http://${lower}`).hostname;
+            return !scheme && isFileName(host) ? [] : [host.replace(/^www\./, "")];
         } catch {
             return [];
         }
     }
-    return (lower.match(DOMAIN_IN_TEXT_RE) || []).slice(0, MAX_DOMAINS_PER_TEXT).map((d) => d.replace(/^www\./, ""));
+    return (lower.match(DOMAIN_IN_TEXT_RE) || []).slice(0, MAX_DOMAINS_PER_TEXT)
+        .filter((d) => !isFileName(d)).map((d) => d.replace(/^www\./, ""));
 }
 
-PL.linkTextsOf = function linkTextsOf(el) {
-    const out = [];
+// `senderEmail`, when the page shows one, is only used for the order:
+// see `later` below.
+PL.linkTextsOf = function linkTextsOf(el, senderEmail = "") {
+    const first = [];
+    // Links the server is likely to leave alone: a target on a click
+    // tracker or a large known site, or a text that only shows the
+    // sender's own domain. They are sent after the others, so that
+    // twenty of them written before a lure do not take its place.
+    const later = [];
+    const seen = new Set();
+    const sender = String(senderEmail || "").split("@").pop().toLowerCase().replace(/^www\./, "");
     const anchors = el ? el.querySelectorAll("a") : [];
-    for (let i = 0; i < anchors.length && i < 2000 && out.length < MAX_LINK_TEXTS; i++) {
+    for (let i = 0; i < anchors.length && i < 2000 && first.length < MAX_LINK_TEXTS; i++) {
         const text = PL.withoutInvisible(anchors[i].textContent || "").replace(/\s+/g, " ").trim().slice(0, MAX_LINK_TEXT_CHARS);
         if (text.length < 4 || !text.includes(".")) continue;
         const href = linkHref(anchors[i]);
@@ -533,11 +553,18 @@ PL.linkTextsOf = function linkTextsOf(el) {
         if (target === location.hostname) continue;
         // The same site, or a part of it (bank.example over
         // secure.bank.example): nothing to report.
-        const same = (host) => host === target || host.endsWith(`.${target}`) || target.endsWith(`.${host}`);
+        const same = (host) => under(host, target) || under(target, host);
         if (shown.every(same)) continue;
-        out.push({ text, url: href.slice(0, 2048) });
+        // The same text over the same host twice says nothing more.
+        const key = `${shown.join(" ")} ${target}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const quiet = QUIET_LINK_HOSTS.some((h) => under(target, h))
+            || (sender.includes(".") && shown.every((host) => under(host, sender) || under(sender, host)));
+        if (!quiet) first.push({ text, url: href.slice(0, 2048) });
+        else if (later.length < MAX_LINK_TEXTS) later.push({ text, url: href.slice(0, 2048) });
     }
-    return out;
+    return [...first, ...later].slice(0, MAX_LINK_TEXTS);
 };
 
 // Every link target, visible ones first (see linkGroupsOf).

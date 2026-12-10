@@ -190,7 +190,7 @@ async function olScan(pane, btn) {
     const hidden = PL.hiddenParts(bodyEl);       // one walk for the text and the links
     const body = PL.textOf(bodyEl, hidden);
     const linkGroups = PL.linkGroupsOf(bodyEl, hidden);
-    const linkTexts = PL.linkTextsOf(bodyEl);
+    const linkTexts = PL.linkTextsOf(bodyEl, senderEmail);
     const links = [...linkGroups.visible, ...linkGroups.hidden];
     const anchor = bannerSlot(pane);
 

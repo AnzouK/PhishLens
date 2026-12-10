@@ -159,7 +159,7 @@ async function runScan(emailView, btn) {
     const sender = msg.querySelector(SEL.sender) || emailView.querySelector(SEL.sender) || {};
     const subject = emailView.querySelector(SEL.subject)?.textContent?.trim() || "";
     const linkGroups = PL.linkGroupsOf(bodyEl, hidden);
-    const linkTexts = PL.linkTextsOf(bodyEl);
+    const linkTexts = PL.linkTextsOf(bodyEl, sender.getAttribute?.("email"));
     const links = [...linkGroups.visible, ...linkGroups.hidden];
     const hasAttachments = !!(msg.querySelector(SEL.attachmentStrip) || emailView.querySelector(SEL.attachmentStrip));
     const attBtn = emailView.querySelector(".pll-scan-btn--all");
