@@ -175,7 +175,14 @@ MARKETING_PARAMS = frozenset(
 )
 # A file that runs, installs or unpacks, and a page built by a script.
 EXEC_DOWNLOAD_EXTS = frozenset(
-    EXECUTABLE_EXTS | SCRIPT_EXTS | SHORTCUT_EXTS | DISK_IMAGE_EXTS | ARCHIVE_EXTS
+    EXECUTABLE_EXTS
+    | SCRIPT_EXTS
+    | SHORTCUT_EXTS
+    | DISK_IMAGE_EXTS
+    | ARCHIVE_EXTS
+    # What malware lists are full of and the attachment rules do not
+    # name, because nobody mails them: Linux scripts and packages.
+    | {"sh", "elf", "bin", "deb", "rpm"}
 )
 WEB_PAGE_EXTS = frozenset(["php", "html", "htm", "shtml", "xhtml", "asp", "aspx", "jsp", "cgi"])
 # What a top-level domain looks like inside a subdomain

@@ -324,7 +324,7 @@ def test_bait_words_are_counted_as_whole_tokens_in_groups_made_of_them(url, coun
 
 
 def test_a_download_and_a_web_page_are_two_features():
-    for ext in ("exe", "msi", "scr", "apk", "iso", "lnk", "vbs", "js", "hta", "zip"):
+    for ext in ("exe", "msi", "scr", "apk", "iso", "lnk", "vbs", "js", "hta", "zip", "sh", "elf"):
         values = fx.features(f"https://evil.example/files/update.{ext}")
         assert values["exec_download_ext"] == 1.0 and values["web_page_ext"] == 0.0, ext
     for ext in ("php", "html", "htm"):
