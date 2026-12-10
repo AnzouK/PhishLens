@@ -437,6 +437,23 @@ def test_for_a_proven_sender_a_link_that_shows_or_opens_its_own_domain_is_left_a
     assert cr.deceptive_link_texts([*pairs, ("paypal.com", evil)], "shop.example") == [evil]
 
 
+def test_the_page_reads_link_texts_with_the_limits_and_shapes_of_the_server():
+    """extension/content_scripts/core.js (linkTextsOf) against shown_domain."""
+    from pathlib import Path
+
+    js = (Path(eb.__file__).parents[1] / "extension" / "content_scripts" / "core.js").read_text(
+        encoding="utf-8"
+    )
+    assert f"const MAX_LINK_TEXTS = {cr.MAX_LINK_TEXTS};" in js
+    assert f"const MAX_LINK_TEXT_CHARS = {cr.MAX_LINK_TEXT_CHARS};" in js
+    sent = eb.ClientContext(link_texts=[{"text": "t" * 500, "url": "u"}] * 50).link_texts
+    assert len(sent) == cr.MAX_LINK_TEXTS and len(sent[0].text) == cr.MAX_LINK_TEXT_CHARS
+    # The same two patterns, where JavaScript writes "/" as "\/".
+    plain = js.replace("\\/", "/")
+    assert f"DOMAIN_IN_TEXT_RE = /{cr._DOMAIN_IN_TEXT_RE.pattern}/g;" in plain
+    assert f"ADDRESS_TEXT_RE = /{cr._ADDRESS_TEXT_RE.pattern}/;" in plain
+
+
 def test_the_pairs_of_the_page_are_untrusted():
     sent = [
         {"text": "paypal.com", "url": "https://evil.example/x"},

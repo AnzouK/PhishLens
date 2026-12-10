@@ -485,25 +485,47 @@ PL.linkGroupsOf = function linkGroupsOf(el, hidden = PL.hiddenParts(el)) {
     return { visible, hidden: groups.hidden.flat().slice(0, 50 - visible.length) };
 };
 
-// Links shown as an address that is not where they go: the text of the
-// link is itself an address ("www.bank.example") and the target is on
-// another host. Only those are returned, as { text, url }, at most 10 and
-// with the text cut to 120 characters, so most emails send none. The
-// server decides whether the two are really different organisations, and
-// only reads them when its DECEPTIVE_LINK_TEXT_RULE setting is on.
-const ADDRESS_TEXT_RE = /^(?:https?:\/\/)?(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?:[/?#]\S{0,500})?$/i;
-const MAX_LINK_TEXTS = 10;
+// Links whose text shows an address that is not where they go: the text
+// is an address ("www.bank.example") or holds one ("Sign in at
+// bank.example"), and the target is on another host. Only those are
+// returned, as { text, url }, so most emails send none. The server reads
+// the same two shapes in a .eml (backend/candidate_rules.shown_domain)
+// with the same limits: 20 links, 200 characters of text. It decides
+// whether the two are really different organisations, keeps a domain
+// inside a sentence only when it is a known brand's, and only reads any
+// of this when its DECEPTIVE_LINK_TEXT_RULE setting is on.
+const ADDRESS_TEXT_RE = /^(?:https?:\/\/)?(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?:[/?#]\S{0,500})?$/;
+const DOMAIN_IN_TEXT_RE = /(?<![\w@.-])(?:[a-z0-9-]{1,63}\.){1,8}[a-z]{2,24}(?![\w-])/g;
+const MAX_LINK_TEXTS = 20;
+const MAX_LINK_TEXT_CHARS = 200;
+const MAX_DOMAINS_PER_TEXT = 5;
+
+// The hosts a link text shows, without "www.": the host of a text that
+// is an address, or the first domain names inside a longer text.
+function shownHosts(text) {
+    const lower = text.toLowerCase();
+    if (ADDRESS_TEXT_RE.test(lower)) {
+        try {
+            return [new URL(/^https?:\/\//.test(lower) ? lower : `http://${lower}`).hostname.replace(/^www\./, "")];
+        } catch {
+            return [];
+        }
+    }
+    return (lower.match(DOMAIN_IN_TEXT_RE) || []).slice(0, MAX_DOMAINS_PER_TEXT).map((d) => d.replace(/^www\./, ""));
+}
+
 PL.linkTextsOf = function linkTextsOf(el) {
     const out = [];
     const anchors = el ? el.querySelectorAll("a") : [];
     for (let i = 0; i < anchors.length && i < 2000 && out.length < MAX_LINK_TEXTS; i++) {
-        const text = PL.withoutInvisible(anchors[i].textContent || "").replace(/\s+/g, " ").trim();
-        if (text.length < 4 || text.length > 600 || !ADDRESS_TEXT_RE.test(text)) continue;
+        const text = PL.withoutInvisible(anchors[i].textContent || "").replace(/\s+/g, " ").trim().slice(0, MAX_LINK_TEXT_CHARS);
+        if (text.length < 4 || !text.includes(".")) continue;
         const href = linkHref(anchors[i]);
         if (!/^https?:\/\//i.test(href)) continue;
-        let shown, target;
+        const shown = shownHosts(text);
+        if (!shown.length) continue;
+        let target;
         try {
-            shown = new URL(/^https?:\/\//i.test(text) ? text : `http://${text}`).hostname.replace(/^www\./, "");
             target = new URL(href).hostname.replace(/^www\./, "");
         } catch {
             continue;
@@ -511,8 +533,9 @@ PL.linkTextsOf = function linkTextsOf(el) {
         if (target === location.hostname) continue;
         // The same site, or a part of it (bank.example over
         // secure.bank.example): nothing to report.
-        if (shown === target || shown.endsWith(`.${target}`) || target.endsWith(`.${shown}`)) continue;
-        out.push({ text: text.slice(0, 120), url: href.slice(0, 2048) });
+        const same = (host) => host === target || host.endsWith(`.${target}`) || target.endsWith(`.${host}`);
+        if (shown.every(same)) continue;
+        out.push({ text, url: href.slice(0, 2048) });
     }
     return out;
 };

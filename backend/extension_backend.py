@@ -435,7 +435,7 @@ _Subject = Annotated[str | None, BeforeValidator(_subject_hint)]
 
 
 class LinkText(BaseModel):
-    """A link whose visible text is itself an address: that text and the target."""
+    """A link whose visible text is or holds an address: that text and the target."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -451,7 +451,7 @@ class ClientContext(BaseModel):
     "attachment" for an attached .eml), link_urls, hidden_link_urls,
     thread_messages and, from the automatic scan, auto_scan. Outlook sends
     origin, subject, outlook_internal, org_domain, the two link lists and
-    thread_messages. Both send link_texts when a link is shown as an
+    thread_messages. Both send link_texts when the text of a link shows an
     address that is not its target, and Gmail sends attachment_exts; the
     server only reads those two when DECEPTIVE_LINK_TEXT_RULE or
     RISKY_ATTACHMENT_NAME_RULE is on.

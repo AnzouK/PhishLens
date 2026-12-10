@@ -162,7 +162,6 @@ test("a link shown as one address that opens another is sent with its text", asy
     const { PL, view, btn, analysed, doc } = page([{ email: "a@b.example" }]);
     link(view, " https://www.paypal.com/signin ", "https://evil.example/x", doc);
     link(view, "www.bank.example", "https://other.example/login", doc);
-    link(view, "Click here to open paypal.com", "https://evil.example/y", doc);   // a sentence, not an address
     link(view, "paypal.com", "mailto:someone@evil.example", doc);
     link(view, `long.example/${"p".repeat(300)}`, "https://evil.example/z", doc);
     await PL.runScan(view, btn);
@@ -172,13 +171,42 @@ test("a link shown as one address that opens another is sent with its text", asy
         { text: "www.bank.example", url: "https://other.example/login" },
     ]);
     assert.equal(texts.length, 3);
-    assert.equal(texts[2].text.length, 120);
+    assert.equal(texts[2].text.length, 200);
 });
 
-test("at most ten link texts are sent", () => {
+// The server reads a domain inside a sentence too (eml_link_texts), so
+// the page sends those links as well.
+test("a link whose text holds an address that is not its target is sent", async () => {
+    const { PL, view, btn, analysed, doc } = page([{ email: "a@b.example" }]);
+    link(view, "Sign in at PayPal.com now", "https://evil.example/y", doc);
+    link(view, "Go to www.bank.example or call us", "https://bank.example.evil.example/", doc);
+    link(view, "Sign in at paypal.com", "https://www.paypal.com/signin", doc);          // where it says
+    link(view, "Open your space on bank.example", "https://secure.bank.example/", doc);  // a part of it
+    link(view, "Write to help@shop.example", "https://evil.example/mail", doc);          // an address, not a site
+    link(view, "Version 2.0 is out", "https://evil.example/v", doc);
+    link(view, "Click here", "https://evil.example/c", doc);
+    await PL.runScan(view, btn);
+    const texts = JSON.parse(JSON.stringify(analysed()[0].client_context.link_texts));
+    assert.deepEqual(texts, [
+        { text: "Sign in at PayPal.com now", url: "https://evil.example/y" },
+        { text: "Go to www.bank.example or call us", url: "https://bank.example.evil.example/" },
+    ]);
+});
+
+test("a long link text is cut like the server cuts it, before it is read", () => {
+    const { PL, view, doc } = page([{ email: "a@b.example" }]);
+    link(view, `${"word ".repeat(45)}paypal.com`, "https://evil.example/far", doc);   // the name is past 200 characters
+    link(view, `paypal.com ${"word ".repeat(45)}`, "https://evil.example/near", doc);
+    const texts = PL.linkTextsOf(view.querySelector(".a3s"));
+    assert.equal(texts.length, 1);
+    assert.equal(texts[0].url, "https://evil.example/near");
+    assert.equal(texts[0].text.length, 200);
+});
+
+test("at most twenty link texts are sent, the server's own limit", () => {
     const { PL, view, doc } = page([{ email: "a@b.example" }]);
     for (let i = 0; i < 30; i++) link(view, `site${i}.example`, `https://evil.example/${i}`, doc);
-    assert.equal(PL.linkTextsOf(view.querySelector(".a3s")).length, 10);
+    assert.equal(PL.linkTextsOf(view.querySelector(".a3s")).length, 20);
     assert.deepEqual([...PL.linkTextsOf(null)], []);
 });
 
