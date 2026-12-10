@@ -56,3 +56,22 @@ test("Gmail's sender check labels are read in supported languages", () => {
     assert.equal(G.inInbox("#spam/FMfcgz"), false);
     assert.equal(G.inInbox("#trash"), false);
 });
+
+// The scan of the email (gmail_scan.js) reads tile names before
+// attachments.js is loaded, so the function lives here.
+test("tileName cuts only the size Gmail writes after a file name", () => {
+    const cases = require("../fixtures/file_name_cases.json").tiles;
+    assert.ok(cases.length >= 5);
+    for (const c of cases) assert.equal(G.tileName(c.text), c.name, JSON.stringify(c.text));
+    assert.equal(G.tileName(null), "");
+});
+
+test("gmail_scan.js takes tileName from gmail_page.js, not from a script loaded after it", () => {
+    const root = path.join(__dirname, "..", "..", "extension");
+    const scan = fs.readFileSync(path.join(root, "content_scripts", "gmail_scan.js"), "utf8");
+    assert.match(scan, /G\.tileName\(/);
+    assert.doesNotMatch(scan, /PL\.tileName/);
+    const order = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")).content_scripts[0].js;
+    assert.ok(order.indexOf("lib/gmail_page.js") < order.indexOf("content_scripts/gmail_scan.js"));
+    assert.ok(order.indexOf("content_scripts/gmail_scan.js") < order.indexOf("content_scripts/attachments.js"));
+});

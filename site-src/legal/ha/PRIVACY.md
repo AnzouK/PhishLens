@@ -32,8 +32,9 @@ Outlook da ke buɗe:
 - rubutun saƙon, jigonsa, da suna da adireshin mai aikawa;
 - inda hanyoyin haɗin cikin saƙon ke zuwa;
 - a Gmail, ƙarshen sunan kowane haɗe-haɗe, wato nau'in fayil ɗin
-  (`pdf`, ko `pdf.exe` idan wani nau'i ya biyo bayan nau'in takarda),
-  ba sunan kansa ba kuma ba fayil ɗin ba;
+  (`pdf`, ko `pdf.exe` idan wani nau'i ya biyo bayan nau'in takarda,
+  tare da alama idan sunan yana ɗauke da haruffan da ke juya alkiblar
+  karatu), ba sunan kansa ba kuma ba fayil ɗin ba;
 - alamun tabbatarwa da Gmail ke nunawa (wanda ya aika, wanda ya sa
   hannu);
 - idan **Karanta cikakkun kanun saƙo** yana kunne (na asali), saƙon

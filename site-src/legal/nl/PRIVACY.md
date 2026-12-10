@@ -33,8 +33,9 @@ Outlook-pagina:
 - de tekst van het bericht, het onderwerp en de naam en het adres van de afzender;
 - de bestemmingen van de links in het bericht;
 - in Gmail de extensie van de naam van elke bijlage (`pdf`, of
-  `pdf.exe` wanneer een documentextensie door een andere wordt gevolgd),
-  nooit de naam zelf en niet het bestand;
+  `pdf.exe` wanneer een documentextensie door een andere wordt gevolgd,
+  met een markering wanneer de naam tekens bevat die de leesrichting
+  omkeren), nooit de naam zelf en niet het bestand;
 - de authenticatiehints die Gmail toont (verzonden door, ondertekend
   door);
 - met **Volledige headers lezen** aan (standaard) het originele bericht

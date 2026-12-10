@@ -11,6 +11,14 @@ const ATTACHMENT_EXTS = Object.freeze([
     "zip", "rar", "7z", "ics", "txt",
 ]);
 
+// What counts as a document before a second extension ("invoice.pdf.exe").
+// Same list as DOCUMENT_EXTS in backend/archive_analysis.py; a test on
+// the server side compares the two.
+const DOCUMENT_EXTS = Object.freeze((
+    "csv doc docm docx dotm dotx eml gif htm html ics jpeg jpg mht mhtml pdf png potm potx ppsm ppsx " +
+    "ppt pptm pptx rtf shtml svg txt xhtml xls xlsb xlsm xlsx xltm xltx"
+).split(" "));
+
 // Files that run or mount when opened (programs, scripts, shortcuts, disk
 // images). There is nothing to read, so the server flags them by type.
 // Same list as backend/archive_analysis.py (EXECUTABLE, SCRIPT, SHORTCUT,
@@ -50,10 +58,18 @@ function fileExt(name) {
     return parts.length > 1 ? parts.pop().trim().toLowerCase() : "";
 }
 
+// Characters that change the order in which a name is displayed:
+// "invoice" + U+202E + "fdp.exe" shows as "invoiceexe.pdf". Same set as
+// _BIDI in backend/archive_analysis.py.
+const BIDI_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+function reordersLetters(name) {
+    return BIDI_RE.test(String(name || ""));
+}
+
 // isCaution (attachment flags meaning PhishLens could not look inside)
 // lives in shared.js, with the rule for the caution display.
 const PhishLensConstants = Object.freeze({
-    ATTACHMENT_EXTS, DANGEROUS_EXTS, MAX_FILE_MB, SOURCE_LABELS, fileExt, isCaution,
+    ATTACHMENT_EXTS, DANGEROUS_EXTS, DOCUMENT_EXTS, MAX_FILE_MB, SOURCE_LABELS, fileExt, reordersLetters, isCaution,
 });
 globalThis.PhishLensConstants = PhishLensConstants;
 

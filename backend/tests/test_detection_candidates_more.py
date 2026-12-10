@@ -219,7 +219,7 @@ def test_the_new_hints_of_the_page_are_bounded_and_optional():
     )
     assert len(ctx.link_texts) == 20 and len(ctx.attachment_exts) == 20
     assert len(ctx.link_texts[0].text) == 200 and len(ctx.link_texts[0].url) == 2048
-    assert len(ctx.attachment_exts[0]) == 49
+    assert len(ctx.attachment_exts[0]) == 54
     assert eb.ClientContext().link_texts is None
     assert "link_texts" not in eb._sent(eb.ClientContext(origin="gmail"))
 
@@ -740,6 +740,105 @@ def test_names_are_rebuilt_from_the_extensions_the_page_sends():
     assert cr.names_from_extensions(sent) == ["file.pdf", "file.pdf.exe", "file.html"]
     assert cr.names_from_extensions("pdf") == []
     assert len(cr.names_from_extensions(["pdf"] * 99)) == cr.MAX_ATTACHMENT_NAMES
+
+
+def test_a_name_that_reorders_its_letters_reaches_the_server_as_a_mark(client, scores, on):
+    """The page strips the characters that reverse a name to read its
+    extension: "invoice" + U+202E + "exe.pdf" would arrive as "pdf"."""
+    assert cr.names_from_extensions(["bidi:pdf", "BIDI:pdf.exe", "bidi:", "bidi:../x", "pdf"]) == [
+        "file\u202e.pdf",
+        "file\u202e.pdf.exe",
+        "file.pdf",
+    ]
+    assert cr.risky_attachment_names(cr.names_from_extensions(["bidi:pdf"])) == ["double_extension"]
+    assert cr.risky_attachment_names(cr.names_from_extensions(["pdf"])) == []
+    on("RISKY_ATTACHMENT_NAME_RULE")
+    scores(text=0.05)
+    scan = {
+        "raw_text": WORDS,
+        "sender_email": "service@unknownco.example",
+        "client_context": {"origin": "gmail", "attachment_exts": ["bidi:pdf"]},
+    }
+    res = post(client, **scan)
+    assert res["risky_attachments"] == ["double_extension"]
+    assert res["verdict"] == "phishing" and res["forced_by"] == ["risky_attachment"]
+    # The same name in a .eml, where the server reads it whole.
+    res = post(client, raw_email_b64=eml(files={"invoice\u202eexe.pdf": b"MZ"}))
+    assert res["risky_attachments"] == ["double_extension"]
+
+
+def test_the_page_and_the_server_agree_on_documents_and_on_reordering_characters():
+    """extension/lib/constants.js against backend/archive_analysis.py."""
+    import re
+    from pathlib import Path
+
+    import archive_analysis
+
+    root = Path(eb.__file__).parents[1]
+    js = (root / "extension" / "lib" / "constants.js").read_text(encoding="utf-8")
+    block = re.search(r"const DOCUMENT_EXTS = Object\.freeze\(\(([^;]+?)\)\.split", js).group(1)
+    assert set(re.findall(r"[a-z0-9]+", block)) == archive_analysis.DOCUMENT_EXTS
+    assert {"rtf", "csv", "eml", "docm", "xlsm", "pptm"} <= archive_analysis.DOCUMENT_EXTS
+    bidi = re.search(r"const BIDI_RE = /\[([^\]]+)\]/;", js).group(1)
+    assert bidi == "\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069"
+    spelt_out = (
+        "\u200e\u200f" + "".join(map(chr, range(0x202A, 0x202F))) + "\u2066\u2067\u2068\u2069"
+    )
+    assert set(spelt_out) == archive_analysis._BIDI
+    scan = (root / "extension" / "content_scripts" / "gmail_scan.js").read_text(encoding="utf-8")
+    assert f'const BIDI_MARK = "{cr.BIDI_MARK}";' in scan
+    # An item of attachment_exts keeps 54 characters: the longest end
+    # (two extensions of 24 and a dot) with the mark in front.
+    longest = cr.BIDI_MARK + "x" * 24 + "." + "y" * 24
+    assert eb.ClientContext(attachment_exts=[longest + "zzz"]).attachment_exts == [longest]
+    assert cr.names_from_extensions([longest]) == ["file\u202e." + longest[len(cr.BIDI_MARK) :]]
+
+
+ENCODED_NAME = "=?UTF-8?B?ZmFjdHVyZS5wZGYuZXhl?="  # facture.pdf.exe
+
+
+def _mail_with_file(header_name: str) -> bytes:
+    return (
+        b"From: a@b.example\r\nSubject: x\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        b"--b\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+        b"--b\r\nContent-Type: application/octet-stream\r\n"
+        b'Content-Disposition: attachment; filename="' + header_name.encode() + b'"\r\n\r\nMZ\r\n'
+        b"--b--\r\n"
+    )
+
+
+def test_an_encoded_file_name_is_decoded_by_the_lenient_parser_too(monkeypatch):
+    from email import message_from_bytes as parse
+    from email import policy
+
+    raw = _mail_with_file(ENCODED_NAME)
+    assert cr.eml_attachment_names(raw) == ["facture.pdf.exe"]
+    # The lenient parser returns the words as written: no extension.
+    lenient = parse(raw, policy=policy.compat32)
+    assert [p.get_filename() for p in lenient.walk()][-1] == ENCODED_NAME
+    assert cr._part_names(lenient, strict=False) == ["facture.pdf.exe"]
+
+    # The standard parser fails on a name: the message is read again.
+    def standard_fails(data, policy):
+        if policy is not lenient.policy:
+            raise ValueError("a header the standard parser rejects")
+        return parse(data, policy=policy)
+
+    monkeypatch.setattr(cr, "message_from_bytes", standard_fails)
+    assert cr.eml_attachment_names(raw) == ["facture.pdf.exe"]
+    assert cr.risky_attachment_names(cr.eml_attachment_names(raw)) == [
+        "double_extension",
+        "program",
+    ]
+
+
+def test_decoding_a_file_name_never_fails():
+    assert cr._decoded_name("plain.pdf") == "plain.pdf"
+    assert cr._decoded_name("=?ISO-8859-1?Q?re=E7u.pdf.exe?=") == "reçu.pdf.exe"
+    assert cr._decoded_name("=?UTF-8?B?ZmFj?= =?UTF-8?B?dHVyZS5leGU=?=") == "facture.exe"
+    for odd in ("=?nope?B?!!!?=", "=?UTF-8?B?", "=?", "a=?b"):
+        assert isinstance(cr._decoded_name(odd), str)
 
 
 def test_risky_attachment_off_names_are_not_read(client, scores):

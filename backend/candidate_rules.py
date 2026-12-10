@@ -20,6 +20,7 @@ import logging
 import re
 import time
 from email import message_from_bytes, policy
+from email.header import decode_header, make_header
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -270,21 +271,33 @@ def attachment_risk(flags: list[str]) -> str:
 
 
 _EXT_RE = re.compile(r"^[a-z0-9_-]{1,24}(?:\.[a-z0-9_-]{1,24})?$")
+# What the extension puts before the end of a name that holds a character
+# which changes the reading order ("invoice" + U+202E + "exe.pdf" shows as
+# "invoicefdp.exe"). It strips those characters to read the extension, so
+# without the mark the server would only see "pdf".
+BIDI_MARK = "bidi:"
 
 
 def names_from_extensions(sent: Any) -> list[str]:
     """File names rebuilt from client_context.attachment_exts.
 
     The extension sends the end of each attachment's name, never the name:
-    "pdf", or "pdf.exe" when the name has two extensions. "file." is put
-    in front so that the same reading as for a .eml applies.
+    "pdf", or "pdf.exe" when the name has two extensions, with BIDI_MARK
+    in front when the name reorders its letters. "file." is put in front
+    so that the same reading as for a .eml applies, with a right-to-left
+    override for a marked one.
     """
     names: list[str] = []
     for ext in sent if isinstance(sent, list) else []:
         if len(names) >= MAX_ATTACHMENT_NAMES:
             break
-        if isinstance(ext, str) and _EXT_RE.match(ext.strip().lower()):
-            names.append("file." + ext.strip().lower())
+        if not isinstance(ext, str):
+            continue
+        ext = ext.strip().lower()
+        marked = ext.startswith(BIDI_MARK)
+        ext = ext.removeprefix(BIDI_MARK)
+        if _EXT_RE.match(ext):
+            names.append(("file\u202e." if marked else "file.") + ext)
     return names
 
 
@@ -333,19 +346,47 @@ def eml_link_texts(raw_bytes: bytes) -> list[tuple[str, str]]:
     return pairs
 
 
-def eml_attachment_names(raw_bytes: bytes) -> list[str]:
-    """The file names of the parts of a .eml (MAX_ATTACHMENT_NAMES at most)."""
+def _decoded_name(name: str) -> str:
+    """A file name with its RFC 2047 words decoded ("=?UTF-8?B?...?=").
+
+    The standard parser decodes them itself. The lenient one (compat32)
+    returns them as written, and "=?UTF-8?B?ZmFjdHVyZS5wZGYuZXhl?=" then
+    has no extension at all for the name rules.
+    """
+    if "=?" not in name:
+        return name
+    try:
+        return str(make_header(decode_header(name)))
+    except Exception:
+        return name
+
+
+def _part_names(msg, strict: bool) -> list[str]:
     names: list[str] = []
-    for part in _message(raw_bytes).walk():
+    for part in msg.walk():
         try:
             name = part.get_filename()
         except Exception:
+            if strict:
+                raise
             name = None
         if isinstance(name, str) and name.strip():
-            names.append(name.strip()[:260])
+            names.append(_decoded_name(name).strip()[:260])
             if len(names) >= MAX_ATTACHMENT_NAMES:
                 break
     return names
+
+
+def eml_attachment_names(raw_bytes: bytes) -> list[str]:
+    """The file names of the parts of a .eml (MAX_ATTACHMENT_NAMES at most).
+
+    A message the standard parser cannot read, or a name it fails on, is
+    read again with the lenient one: a crafted header must not hide a name.
+    """
+    try:
+        return _part_names(message_from_bytes(raw_bytes, policy=policy.default), strict=True)
+    except Exception:
+        return _part_names(message_from_bytes(raw_bytes, policy=policy.compat32), strict=False)
 
 
 # INLINE_QR_RULE

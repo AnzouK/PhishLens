@@ -17,18 +17,8 @@ const MAX_PER_EMAIL = 15;
 // attachment, including programs, scripts and disk images, which the
 // server flags by type.
 const SUPPORTED = new Set([...ATTACHMENT_EXTS, ...DANGEROUS_EXTS, "eml"]);
-// The size Gmail writes after a tile's name ("Checklist.pdf 320 KB",
-// "Facture.pdf 1,2 Mo", "scan.png 500 octets"). Only the size is removed.
-// The name itself is kept whole, in any script and with any character
-// ("Facture_février [1].pdf", "scan.jpg   .js", "invoice.exe .").
-const TRAILING_SIZE_RE = /\s+\d+(?:[.,]\d+)?\s*(?:[KMGT]i?B|[KMGT]o|B|o|bytes?|octets?|[КМГТ]?Б)\s*$/iu;
-
-// A tile's text as a file name, with only the size cut. Characters that
-// reorder a name are kept for the server's checks and for safeName, and
-// fileExt reads past invisible ones.
-function tileName(text) {
-    return String(text || "").trim().replace(TRAILING_SIZE_RE, "").trim();
-}
+// A tile's text as a file name, with only the size cut (lib/gmail_page.js).
+const { tileName } = G;
 PL.tileName = tileName;
 // Ways Gmail has marked an attachment tile. They are only looked up inside
 // a strip, because stray matches elsewhere put buttons over the message

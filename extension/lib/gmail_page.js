@@ -112,8 +112,23 @@ function inInbox(hash) {
     return !/spam|trash|anywhere/i.test(String(hash || ""));
 }
 
+// The size Gmail writes after a tile's name ("Checklist.pdf 320 KB",
+// "Facture.pdf 1,2 Mo", "scan.png 500 octets"). Only the size is removed.
+// The name itself is kept whole, in any script and with any character
+// ("Facture_février [1].pdf", "scan.jpg   .js", "invoice.exe .").
+const TRAILING_SIZE_RE = /\s+\d+(?:[.,]\d+)?\s*(?:[KMGT]i?B|[KMGT]o|B|o|bytes?|octets?|[КМГТ]?Б)\s*$/iu;
+
+// A tile's text as a file name, with only the size cut. Characters that
+// reorder a name are kept for the server's checks and for safeName, and
+// fileExt reads past invisible ones. Here and not in attachments.js: the
+// scan of the email (gmail_scan.js, loaded first) reads tile names too.
+function tileName(text) {
+    return String(text || "").trim().replace(TRAILING_SIZE_RE, "").trim();
+}
+
 const PhishLensGmail = Object.freeze({
     SEL, ikFromScripts, accountPath, originalQuery, originalUrl, parseShowOriginal, authRowKind, viaDomain, inInbox,
+    tileName,
 });
 globalThis.PhishLensGmail = PhishLensGmail;
 

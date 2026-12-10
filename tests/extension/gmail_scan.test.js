@@ -218,7 +218,18 @@ test("the end of an attachment's name is all that is read from it", () => {
         "report.v2.final.DOCX": "docx",
         "invoice.pdf.exe": "pdf.exe",
         "photo.jpg   .js": "jpg.js",
-        "archive.zip.scr": "zip.scr",
+        "archive.zip.scr": "scr",            // an archive is not a document; .scr speaks for itself
+        "notes.rtf.vbs": "rtf.vbs",
+        "list.csv.lnk": "csv.lnk",
+        "message.eml.js": "eml.js",
+        "report.docm.exe": "docm.exe",
+        "sheet.xlsm.scr": "xlsm.scr",
+        // A name that reorders its letters: shown as "invoicefdp.exe" and
+        // "invoiceexe.pdf". The end alone would say "pdf" for the first.
+        "invoice\u202eexe.pdf": "bidi:pdf",
+        "invoice\u202efdp.exe\u202c": "bidi:exe",
+        "report\u2067cod.pdf.exe": "bidi:pdf.exe",
+        "invoice\u200b.pdf": "pdf",           // invisible, but nothing is reordered
         "README": "",
         "weird.ext with spaces": "",
         "notes.": "",
@@ -229,7 +240,7 @@ test("the end of an attachment's name is all that is read from it", () => {
 test("a Gmail scan sends the extensions of the attachment tiles", async () => {
     const { PL, view, btn, analysed, doc, attachmentClicks } = page([{ email: "a@b.example" }], { attachments: true });
     const strip = view.querySelector(".aQH");
-    for (const name of ["Invoice March.pdf 320 KB", "invoice.pdf.exe", "second.pdf"]) {
+    for (const name of ["Invoice March.pdf 320 KB", "invoice.pdf.exe", "second.pdf", "scan\u202eexe.pdf 12 KB"]) {
         const tile = doc.createElement("span");
         tile.className = "aV3";
         tile.append(name);
@@ -237,7 +248,8 @@ test("a Gmail scan sends the extensions of the attachment tiles", async () => {
     }
     await PL.runScan(view, btn);
     const ctx = analysed()[0].client_context;
-    assert.deepEqual([...ctx.attachment_exts], ["pdf", "pdf.exe"]);
+    assert.deepEqual([...ctx.attachment_exts], ["pdf", "pdf.exe", "bidi:pdf"]);
+    for (const end of ctx.attachment_exts) assert.ok(end.length <= 54, end);   // the server's limit per item
     // The attachment scan itself is triggered as before: not by this.
     assert.equal(attachmentClicks(), 0);
 });

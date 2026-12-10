@@ -35,8 +35,9 @@ aperta:
 - il testo del messaggio, l'oggetto, il nome e l'indirizzo del mittente;
 - le destinazioni dei link nel messaggio;
 - in Gmail, l'estensione del nome di ogni allegato (`pdf`, oppure
-  `pdf.exe` quando un'estensione di documento è seguita da un'altra),
-  mai il nome stesso né il file;
+  `pdf.exe` quando un'estensione di documento è seguita da un'altra,
+  con un contrassegno quando il nome contiene caratteri che invertono
+  il verso di lettura), mai il nome stesso né il file;
 - le indicazioni di autenticazione mostrate da Gmail (inviato da,
   firmato da);
 - con **Leggi le intestazioni complete** attivo (impostazione

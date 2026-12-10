@@ -478,8 +478,9 @@ class ClientContext(BaseModel):
     hidden_link_urls: _LinkList = None
     thread_messages: int | None = Field(None, ge=0, le=1_000_000)
     link_texts: Annotated[list[LinkText] | None, _first(20)] = None
-    # The end of each attachment's name: "pdf", or "pdf.exe".
-    attachment_exts: Annotated[list[Annotated[str, _first(49)]] | None, _first(20)] = None
+    # The end of each attachment's name: "pdf", or "pdf.exe", with "bidi:"
+    # in front for a name that reorders its letters.
+    attachment_exts: Annotated[list[Annotated[str, _first(54)]] | None, _first(20)] = None
 
 
 class ParentEmail(BaseModel):

@@ -82,17 +82,23 @@ function nothingToScan(emailView, hasAttachments, attBtn) {
 
 // The end of each attachment's name, never the name: "pdf", or "pdf.exe"
 // when a document extension is followed by another one (the usual way
-// to pass a program off as a document). At most 15. The server only
-// reads them when its RISKY_ATTACHMENT_NAME_RULE setting is on. Nothing
-// here changes when the attachments themselves are scanned.
-const DOCUMENT_EXTS = new Set(PhishLensConstants.ATTACHMENT_EXTS);
+// to pass a program off as a document). A name that holds a character
+// which reverses the reading order ("invoice" + U+202E + "exe.pdf" shows
+// as "invoicefdp.exe") gets BIDI_MARK in front: those characters are
+// removed to read the extension, and the server would only see "pdf".
+// At most 15. The server only reads them when its
+// RISKY_ATTACHMENT_NAME_RULE setting is on. Nothing here changes when
+// the attachments themselves are scanned.
+const DOCUMENT_EXTS = new Set(PhishLensConstants.DOCUMENT_EXTS);
+const BIDI_MARK = "bidi:";
 function nameEnd(name) {
     const last = PhishLensConstants.fileExt(name);
     if (!/^[a-z0-9_-]{1,24}$/.test(last)) return "";
     const base = PL.withoutInvisible(String(name).normalize("NFKC")).replace(/[\u3002\uff61\ufe52]/g, ".")
         .split(/[/\\]/).pop().replace(/[.\s]+$/u, "");
     const before = PhishLensConstants.fileExt(base.slice(0, base.lastIndexOf(".")));
-    return DOCUMENT_EXTS.has(before) ? `${before}.${last}` : last;
+    const end = DOCUMENT_EXTS.has(before) ? `${before}.${last}` : last;
+    return PhishLensConstants.reordersLetters(name) ? BIDI_MARK + end : end;
 }
 PL.attachmentNameEnd = nameEnd;
 
@@ -101,7 +107,7 @@ function attachmentExts(emailView, msg) {
     if (!strip) return [];
     const ends = new Set();
     strip.querySelectorAll(`a[download], ${SEL.attachmentName}`).forEach((el) => {
-        const name = PL.tileName?.(el.getAttribute?.("download") || el.textContent) || "";
+        const name = G.tileName(el.getAttribute?.("download") || el.textContent);
         const end = name.length <= 260 ? nameEnd(name) : "";
         if (end && ends.size < 15) ends.add(end);
     });

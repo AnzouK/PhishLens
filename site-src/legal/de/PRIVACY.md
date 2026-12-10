@@ -34,8 +34,9 @@ Outlook-Seite:
 - den Text der Nachricht, ihren Betreff sowie Namen und Adresse des Absenders;
 - die Ziele der Links in der Nachricht;
 - in Gmail die Endung des Namens jedes Anhangs (`pdf`, oder `pdf.exe`,
-  wenn auf eine Dokumentendung eine weitere folgt), nie den Namen
-  selbst und nicht die Datei;
+  wenn auf eine Dokumentendung eine weitere folgt, mit einer Markierung,
+  wenn der Name Zeichen enthält, die die Leserichtung umkehren), nie den
+  Namen selbst und nicht die Datei;
 - die Authentifizierungshinweise, die Gmail anzeigt (gesendet von,
   signiert von);
 - bei eingeschaltetem **Vollständige Header lesen** (Standard) die

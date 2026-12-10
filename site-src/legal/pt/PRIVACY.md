@@ -32,8 +32,9 @@ do Outlook:
 - o texto da mensagem, o assunto e o nome e endereço do remetente;
 - os destinos dos links da mensagem;
 - no Gmail, a extensão do nome de cada anexo (`pdf`, ou `pdf.exe`
-  quando uma extensão de documento é seguida de outra), nunca o nome
-  em si nem o ficheiro;
+  quando uma extensão de documento é seguida de outra, com uma marca
+  quando o nome contém caracteres que invertem o sentido de leitura),
+  nunca o nome em si nem o ficheiro;
 - as indicações de autenticação que o Gmail mostra (enviado por,
   assinado por);
 - com **Ler os cabeçalhos completos** ativo (predefinição), a mensagem
