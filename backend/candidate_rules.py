@@ -34,6 +34,8 @@ from known_domains import (
 )
 from link_alignment import TRACKING, ip_host, link_host, well_known_link
 from sender_trust import _brand_owns, _brands, brand_in_domain
+from settings import URL_OVERRIDE_RULE_MIN
+from structured_agents import url_heuristic
 from unicode_text import without_invisible
 
 logger = logging.getLogger("phishlens.candidates")
@@ -48,20 +50,56 @@ def _tld(host: str) -> str:
 
 
 # HIGH_ABUSE_TLD_RULE
-def high_abuse_tld(urls: list[str], aligned: int, from_header: str) -> bool:
-    """Return True when the email leans on a top-level domain of HIGH_ABUSE_TLDS.
+# What a page that asks for a password is usually called, in the host or
+# the path of its address.
+_CREDENTIAL_WORDS_RE = re.compile(
+    r"log-?in|sign-?in|verif|account|compte|password|secur|confirm|update|billing|wallet",
+    re.IGNORECASE,
+)
 
-    Either the sender's own domain is on one, or a link is and no link
-    goes to the sender's domain (`aligned`, from link_profile). A shop on
-    .shop that links to itself from another address of its own is the
-    first case, so the caller also asks for a confident link score and an
-    unproven sender.
+
+def abuse_tld_links(urls: list[str]) -> list[str]:
+    """The links on a top-level domain of HIGH_ABUSE_TLDS, known sites aside."""
+    return [u for u in urls if _tld(link_host(u)) in HIGH_ABUSE_TLDS and not well_known_link(u)]
+
+
+def high_abuse_tld(urls: list[str], aligned: int) -> bool:
+    """Return True when a link is on a top-level domain of HIGH_ABUSE_TLDS
+    and no link goes to the sender's own domain (`aligned`, from
+    link_profile).
+
+    A shop or a newsletter on .shop or .online links to itself, so it is
+    left alone, whether its mail is signed or not. The caller also asks
+    for an unproven sender and for a second sign (fusion.decide_email).
     """
-    if _tld(sender_domain(from_header or "") or "") in HIGH_ABUSE_TLDS:
-        return True
-    if aligned:
-        return False
-    return any(_tld(link_host(u)) in HIGH_ABUSE_TLDS for u in urls if not well_known_link(u))
+    return not aligned and bool(abuse_tld_links(urls))
+
+
+def high_abuse_backed(urls: list[str]) -> bool:
+    """Return True when a link on such a domain carries a second sign in
+    its own address: a brand it does not own, a word of a sign-in page,
+    or a concrete rule sign (plain http, "@", punycode: the rule score an
+    attachment's links need, URL_OVERRIDE_RULE_MIN).
+
+    Read in the address alone, so it holds for a link hidden behind a
+    button as well as for one written out. The trained link model only
+    scores the written ones.
+    """
+    links = abuse_tld_links(urls)
+    for u in links:
+        if brand_in_domain(link_host(u)) or _CREDENTIAL_WORDS_RE.search(u.split("://", 1)[-1]):
+            return True
+    return bool(links) and url_heuristic(links, shorteners=False) >= URL_OVERRIDE_RULE_MIN
+
+
+def sender_org(from_header: str) -> str:
+    """The organisational domain of the From: address, or ""."""
+    return org_domain(sender_domain(from_header or "") or "")
+
+
+def not_to(urls: list[str], own: str) -> list[str]:
+    """The links that do not go to the organisational domain `own`."""
+    return [u for u in urls if org_domain(link_host(u)) != own] if own else list(urls)
 
 
 # BRAND_IN_LINK_RULE
@@ -122,7 +160,7 @@ def _same_owner(a: str, b: str) -> bool:
     return any(_brand_owns(d, a, n) and _brand_owns(d, b, n) for n, d in _brands().items())
 
 
-def deceptive_link_texts(pairs: list[tuple[str, str]]) -> list[str]:
+def deceptive_link_texts(pairs: list[tuple[str, str]], own: str = "") -> list[str]:
     """Return the targets of the links whose text shows another site.
 
     `pairs` are (visible text, target). A link counts when its text shows
@@ -132,6 +170,11 @@ def deceptive_link_texts(pairs: list[tuple[str, str]]) -> list[str]:
     known site, which is where real mail written by hand usually differs
     ("apple.com" over a link to support.apple.com is the same domain
     anyway).
+
+    With `own`, the organisational domain of a sender that is proven,
+    the links that show that domain or open it are left alone too: a
+    signed shop that writes its own address over a click tracker nobody
+    listed is not passing for someone else.
     """
     found: list[str] = []
     for text, url in pairs[: MAX_LINK_TEXTS * 10]:
@@ -143,6 +186,8 @@ def deceptive_link_texts(pairs: list[tuple[str, str]]) -> list[str]:
         if not target or target == shown or _same_owner(shown, target):
             continue
         if target in TRACKING or _on_host(host, REDIRECT_HOSTS) or well_known_link(url):
+            continue
+        if own and own in (shown, target):
             continue
         if url not in found:
             found.append(url)

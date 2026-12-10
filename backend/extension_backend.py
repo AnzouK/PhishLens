@@ -1128,8 +1128,10 @@ class _Candidates:
     and `shown` adds no field to the response.
     """
 
-    strong_link: bool = False
     high_abuse_tld: bool = False
+    high_abuse_backed: bool = False
+    brand_in_link: bool = False
+    deceptive_link_text: bool = False
     user_content_link: bool = False
     risky_attachment: str = ""
     shown: dict[str, Any] = field(default_factory=dict)
@@ -1145,21 +1147,30 @@ def _candidates(
 ) -> _Candidates:
     """Run the candidate rules whose setting is on (candidate_rules.py)."""
     found = _Candidates()
+    # On the two signed paths the sender's domain is proven: a link to it
+    # is the sender's own business, so the two link rules below only
+    # decide on the links that go elsewhere. The fields of the answer say
+    # what the email holds, on every path.
+    signed = path.name in ("crypto_verified", "dmarc_verified")
+    own = candidate_rules.sender_org(headers.get("from", "")) if signed else ""
     if settings.BRAND_IN_LINK_RULE:
         brand = candidate_rules.brand_in_links(urls)
-        found.strong_link = bool(brand)
         found.shown["brand_in_link"] = brand
+        found.brand_in_link = bool(
+            candidate_rules.brand_in_links(candidate_rules.not_to(urls, own)) if own else brand
+        )
     if settings.DECEPTIVE_LINK_TEXT_RULE:
         pairs = candidate_rules.client_link_texts(ctx.get("link_texts"))
         if raw_bytes:
             pairs += candidate_rules.eml_link_texts(raw_bytes)
         deceptive = bool(candidate_rules.deceptive_link_texts(pairs))
-        found.strong_link = found.strong_link or deceptive
         found.shown["deceptive_link_text"] = deceptive
-    if settings.HIGH_ABUSE_TLD_RULE and path.name == "default":
-        found.high_abuse_tld = candidate_rules.high_abuse_tld(
-            urls, aligned, headers.get("from", "")
+        found.deceptive_link_text = deceptive and (
+            not own or bool(candidate_rules.deceptive_link_texts(pairs, own))
         )
+    if settings.HIGH_ABUSE_TLD_RULE and path.name == "default":
+        found.high_abuse_tld = candidate_rules.high_abuse_tld(urls, aligned)
+        found.high_abuse_backed = found.high_abuse_tld and candidate_rules.high_abuse_backed(urls)
     if settings.USER_CONTENT_LINK_RULE:
         found.user_content_link = candidate_rules.user_page_link(urls)
     if settings.RISKY_ATTACHMENT_NAME_RULE:
@@ -1243,7 +1254,7 @@ async def analyse(request: Request, req: AnalyseRequest):
         text_used=text_used,
         path=path,
         rep=s.rep,
-        strong_link=structured_agents.strong_link_sign(urls) or found.strong_link,
+        strong_link=structured_agents.strong_link_sign(urls),
         # The language of the text the model read, for a model with a
         # threshold per language; None (the usual threshold) otherwise.
         text_override=text_model.override_threshold(
@@ -1254,6 +1265,9 @@ async def analyse(request: Request, req: AnalyseRequest):
         links_elsewhere=CRYPTO_LINK_RULE and links_elsewhere_only(links),
         cloud_file_link=links["cloud"] > 0,
         high_abuse_tld=found.high_abuse_tld,
+        high_abuse_backed=found.high_abuse_backed,
+        brand_in_link=found.brand_in_link,
+        deceptive_link_text=found.deceptive_link_text,
         user_content_link=found.user_content_link,
         risky_attachment=found.risky_attachment,
     )

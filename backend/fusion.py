@@ -47,12 +47,21 @@ FORCING_SIGNS = (
     "cloud_file_link",
     # Candidates of the second set, added to a path by with_candidates.
     "high_abuse_tld",
+    "brand_in_link",
+    "deceptive_link_text",
     "user_content_link",
     "risky_attachment",
 )
+# The paths where a link that passes for a brand decides: the two where
+# nothing proves the sender, and the two signed ones, where the caller
+# only counts the links that do not go to the sender's own domain. Never
+# trusted_sender nor outlook_internal.
+_LINK_SIGN_PATHS = frozenset({"default", "gmail_inbox_soft", "crypto_verified", "dmarc_verified"})
 # Which paths each of those signs can force, when its setting is on.
 CANDIDATE_SIGNS: dict[str, tuple[str, frozenset[str]]] = {
     "HIGH_ABUSE_TLD_RULE": ("high_abuse_tld", frozenset({"default"})),
+    "BRAND_IN_LINK_RULE": ("brand_in_link", _LINK_SIGN_PATHS),
+    "DECEPTIVE_LINK_TEXT_RULE": ("deceptive_link_text", _LINK_SIGN_PATHS),
     "USER_CONTENT_LINK_RULE": ("user_content_link", frozenset({"default", "gmail_inbox_soft"})),
     "RISKY_ATTACHMENT_NAME_RULE": (
         "risky_attachment",
@@ -206,6 +215,9 @@ def decide_email(
     links_elsewhere: bool = False,
     cloud_file_link: bool = False,
     high_abuse_tld: bool = False,
+    high_abuse_backed: bool = False,
+    brand_in_link: bool = False,
+    deceptive_link_text: bool = False,
     user_content_link: bool = False,
     risky_attachment: str = "",
 ) -> Verdict:
@@ -237,13 +249,26 @@ def decide_email(
         # A link to a public file host under wording that was read and
         # looks like phishing (INBOX_CLOUD_LINK_RULE).
         "cloud_file_link": cloud_file_link and text_used and p_text >= CRYPTO_LINK_TEXT_MIN,
-        # The three below are only listed by a path built by
+        # The five below are only listed by a path built by
         # with_candidates, and their inputs are only set when their
         # setting is on.
-        # A confident link score next to a cheap top-level domain. The
-        # trained link model alone must not decide (see above), and such
-        # a domain alone must not either: together they do.
-        "high_abuse_tld": high_abuse_tld and p_url >= HIGH_CONF_OVERRIDE,
+        # A link on a cheap top-level domain, none to the sender, and one
+        # more sign: one in the link's own address (high_abuse_backed),
+        # wording that looks like phishing, or a confident link score.
+        # None of the four decides alone. The link score is only one of
+        # the signs because the trained model does not see a link hidden
+        # behind a button (structured_agents.url_agent).
+        "high_abuse_tld": high_abuse_tld
+        and (
+            high_abuse_backed
+            or (text_used and p_text >= CRYPTO_LINK_TEXT_MIN)
+            or p_url >= HIGH_CONF_OVERRIDE
+        ),
+        # A link whose domain shows a brand that does not own it, and a
+        # link shown as one site that opens another: what they detect is
+        # the sign, whatever the link score.
+        "brand_in_link": brand_in_link,
+        "deceptive_link_text": deceptive_link_text,
         "user_content_link": user_content_link and text_used and p_text >= USER_CONTENT_TEXT_MIN,
         # "runs": an attached program, script, shortcut or disk image.
         # "page": an attached web page, which needs the wording too.

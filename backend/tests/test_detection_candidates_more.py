@@ -160,6 +160,8 @@ def test_off_nothing_more_is_read_and_the_answer_has_the_fields_of_the_release(c
         "deceptive_link_texts",
         "brand_in_links",
         "high_abuse_tld",
+        "high_abuse_backed",
+        "not_to",
         "user_page_link",
         "risky_attachment_names",
         "free_reply_to",
@@ -223,61 +225,9 @@ def test_the_new_hints_of_the_page_are_bounded_and_optional():
 
 
 # HIGH_ABUSE_TLD_RULE
-# The phishing the November benchmark missed: calm wording (0.01), a link
-# the trained model is sure about (0.97), on a .site domain.
-NOVEMBER = {
-    "raw_text": WORDS + " https://account-review.site/open",
-    "sender_email": "service@unknownco.example",
-}
-
-
-def test_abuse_tld_off_the_november_miss_is_still_missed(client, scores):
-    scores(text=0.01, url=0.97)
-    res = post(client, **NOVEMBER)
-    assert res["trust_path"] == "default"
-    assert res["verdict"] == "safe" and res["forced_by"] == []
-
-
-def test_abuse_tld_on_the_november_miss_is_caught(client, scores, on):
-    on("HIGH_ABUSE_TLD_RULE")
-    scores(text=0.01, url=0.97)
-    res = post(client, **NOVEMBER)
-    assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
-    assert set(res) == RELEASE_FIELDS  # the rule adds no field
-
-
-def test_abuse_tld_on_needs_the_link_score_the_tld_and_no_link_to_the_sender(client, scores, on):
-    on("HIGH_ABUSE_TLD_RULE")
-    scores(text=0.01, url=0.84)
-    assert post(client, **NOVEMBER)["verdict"] == "safe"
-    scores(text=0.01, url=0.97)
-    ordinary = {**NOVEMBER, "raw_text": WORDS + " https://account-review.example/open"}
-    assert post(client, **ordinary)["verdict"] == "safe"
-    # One link to the sender's own domain next to the .site one.
-    own = {**NOVEMBER, "raw_text": NOVEMBER["raw_text"] + " https://unknownco.example/help"}
-    assert post(client, **own)["verdict"] == "safe"
-
-
-def test_abuse_tld_on_a_sender_on_such_a_domain_counts_even_with_its_own_links(client, scores, on):
-    scan = {
-        "raw_text": WORDS + " https://billing-desk.online/open",
-        "sender_email": "service@billing-desk.online",
-    }
-    scores(text=0.01, url=0.97)
-    assert post(client, **scan)["verdict"] == "safe"
-    on("HIGH_ABUSE_TLD_RULE")
-    res = post(client, **scan)
-    assert res["link_alignment"]["aligned"] == 1
-    assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
-
-
-def test_abuse_tld_on_only_the_default_path(client, scores, on):
-    on("HIGH_ABUSE_TLD_RULE")
-    scores(text=0.01, url=0.97)
-    inbox = {**NOVEMBER, "client_context": {"origin": "gmail", "gmail_in_inbox": True}}
-    res = post(client, **inbox)
-    assert res["trust_path"] == "gmail_inbox_soft"
-    assert res["verdict"] == "safe" and res["forced_by"] == []
+# What the rule decides on real mail, with the real link agent, is in
+# test_link_rules_real_pipeline.py. Here: the paths and the pure parts.
+def test_abuse_tld_on_only_the_default_path():
     for path in (
         settings.PATH_INBOX_SOFT,
         settings.PATH_CRYPTO,
@@ -290,6 +240,26 @@ def test_abuse_tld_on_only_the_default_path(client, scores, on):
         *settings.PATH_DEFAULT.forcing,
         "high_abuse_tld",
     )
+
+
+def test_abuse_tld_sign_needs_a_second_sign_and_no_longer_the_link_score():
+    path = fusion.with_candidates(settings.PATH_DEFAULT, ["HIGH_ABUSE_TLD_RULE"])
+
+    def forced(p_text=0.01, p_url=0.10, text_used=True, **kw):
+        verdict = fusion.decide_email(
+            p_text, p_url, 0.15, text_used=text_used, path=path, rep=fusion.Reputation(), **kw
+        )
+        return verdict.forced_by
+
+    assert forced(high_abuse_tld=True) == ()
+    assert forced(high_abuse_backed=True) == ()  # the second sign alone is nothing
+    assert forced(high_abuse_tld=True, high_abuse_backed=True) == ("high_abuse_tld",)
+    assert forced(high_abuse_tld=True, p_text=0.5) == ("high_abuse_tld",)
+    assert forced(high_abuse_tld=True, p_text=0.49) == ()
+    assert forced(high_abuse_tld=True, p_text=0.9, text_used=False) == ()
+    assert forced(high_abuse_tld=True, p_url=0.85) == ("high_abuse_tld",)
+    assert forced(high_abuse_tld=True, p_url=0.84) == ()
+    assert forced(p_text=0.6, p_url=0.97) == ()
 
 
 def test_abuse_tlds_are_not_a_strong_link_sign():
@@ -322,39 +292,81 @@ def test_abuse_tlds_are_not_a_strong_link_sign():
 
 
 def test_abuse_tld_reads_the_host_a_browser_opens():
-    assert cr.high_abuse_tld(["https://a.site/x"], 0, "x@corp.example")
-    assert cr.high_abuse_tld(["https://paypal.com@a.TOP/x"], 0, "x@corp.example")
-    assert not cr.high_abuse_tld(["https://a.site.example/x"], 0, "x@corp.example")
-    assert not cr.high_abuse_tld(["https://a.example/x.site"], 0, "x@corp.example")
-    assert not cr.high_abuse_tld(["https://a.site/x"], 1, "x@corp.example")
-    assert cr.high_abuse_tld([], 3, "Shop <x@mail.corp.store>")
-    assert not cr.high_abuse_tld([], 0, "")
+    assert cr.high_abuse_tld(["https://a.site/x"], 0)
+    assert cr.high_abuse_tld(["https://paypal.com@a.TOP/x"], 0)
+    assert not cr.high_abuse_tld(["https://a.site.example/x"], 0)
+    assert not cr.high_abuse_tld(["https://a.example/x.site"], 0)
+    assert not cr.high_abuse_tld(["https://a.site/x"], 1)
+    # The sender's own domain no longer counts by itself: a newsletter
+    # on .store that links to itself is left alone.
+    assert not cr.high_abuse_tld([], 0)
+    assert not cr.high_abuse_tld(["https://mail.corp.store/news"], 1)
+
+
+def test_abuse_tld_second_sign_is_read_in_the_address_of_that_link():
+    for url in (
+        "https://parcel-desk.site/login",
+        "https://parcel-desk.site/a?next=verify",
+        "https://secure-parcel.top/a",  # in the host
+        "https://account-review.site/open",
+        "https://paypal-billing.xyz/a",  # a brand the domain does not own
+        "https://paypa1.icu/",
+        "http://parcel-desk.site/a",  # plain http: a concrete rule sign
+        "https://user@parcel-desk.site/a",
+        "https://xn--prcel-desk-x9a.site/a",
+    ):
+        assert cr.high_abuse_backed([url]), url
+    for urls in (
+        ["https://parcel-desk.site/open"],
+        ["https://parcel-desk.site/"],
+        ["https://my-little.shop/products/blue-mug"],
+        ["https://parcel-desk.example/login"],  # the word is on another link
+        ["https://parcel-desk.site/open", "http://other.example/login"],
+        [],
+    ):
+        assert not cr.high_abuse_backed(urls), urls
+
+
+def test_the_links_that_do_not_go_to_a_domain():
+    urls = ["https://shop.example/a", "https://mail.shop.example/b", "https://other.example/c"]
+    assert cr.not_to(urls, "shop.example") == ["https://other.example/c"]
+    assert cr.not_to(urls, "") == urls
+    assert cr.sender_org("Shop <news@mail.shop.example>") == "shop.example"
+    assert cr.sender_org("") == ""
 
 
 # BRAND_IN_LINK_RULE
-BRAND_LINK = {
-    "raw_text": WORDS + " https://paypal-secure.example/signin",
-    "sender_email": "service@unknownco.example",
-}
-
-
-def test_brand_in_link_off_a_confident_link_score_alone_does_not_decide(client, scores):
-    scores(text=0.05, url=0.95)
-    res = post(client, **BRAND_LINK)
-    assert res["verdict"] == "safe" and "brand_in_link" not in res
-
-
-def test_brand_in_link_on_it_is_a_strong_link_sign(client, scores, on):
-    on("BRAND_IN_LINK_RULE")
-    scores(text=0.05, url=0.95)
-    res = post(client, **BRAND_LINK)
-    assert res["verdict"] == "phishing" and res["forced_by"] == ["confirmed_link"]
-    assert res["brand_in_link"] == "paypal"
-    # A strong sign lets a confident link score decide; it does not
-    # decide alone.
-    scores(text=0.05, url=0.60)
-    res = post(client, **BRAND_LINK)
-    assert res["verdict"] == "safe" and res["brand_in_link"] == "paypal"
+def test_the_two_link_rules_decide_on_four_paths_and_never_for_a_trusted_sender():
+    for name, sign in (
+        ("BRAND_IN_LINK_RULE", "brand_in_link"),
+        ("DECEPTIVE_LINK_TEXT_RULE", "deceptive_link_text"),
+    ):
+        for path in (
+            settings.PATH_DEFAULT,
+            settings.PATH_INBOX_SOFT,
+            settings.PATH_CRYPTO,
+            settings.PATH_DMARC,
+        ):
+            assert fusion.with_candidates(path, [name]).forcing == (*path.forcing, sign)
+        for path in (settings.PATH_TRUSTED, settings.PATH_OUTLOOK_INTERNAL):
+            assert fusion.with_candidates(path, [name]) is path
+    # Each is a sign by itself: no link score, no wording.
+    path = fusion.with_candidates(settings.PATH_DEFAULT, ["BRAND_IN_LINK_RULE"])
+    verdict = fusion.decide_email(
+        0.01, 0.05, 0.0, text_used=True, path=path, rep=fusion.Reputation(), brand_in_link=True
+    )
+    assert verdict.is_phishing and verdict.forced_by == ("brand_in_link",)
+    plain = fusion.decide_email(
+        0.01,
+        0.05,
+        0.0,
+        text_used=True,
+        path=settings.PATH_DEFAULT,
+        rep=fusion.Reputation(),
+        brand_in_link=True,
+        deceptive_link_text=True,
+    )
+    assert not plain.is_phishing and plain.forced_by == ()
 
 
 def test_brand_in_link_leaves_the_brands_known_sites_and_click_tracking_alone():
@@ -416,50 +428,13 @@ def test_a_link_shown_as_one_site_that_opens_another_is_deceptive():
     assert cr.deceptive_link_texts(honest) == []
 
 
-DECEPTIVE_HTML = (
-    f"<p>{WORDS}</p>"
-    '<p><a href="https://evil.example/x">https://www.paypal.com/signin</a></p>'
-    '<p><a href="https://unknownco.example/help">Help</a></p>'
-)
-
-
-def test_deceptive_text_off_is_not_looked_for(client, scores):
-    scores(text=0.05, url=0.95)
-    res = post(client, raw_email_b64=eml(html=DECEPTIVE_HTML))
-    assert res["verdict"] == "safe" and "deceptive_link_text" not in res
-
-
-def test_deceptive_text_on_is_flagged_and_is_a_strong_link_sign(client, scores, on):
-    on("DECEPTIVE_LINK_TEXT_RULE")
-    scores(text=0.05, url=0.95)
-    res = post(client, raw_email_b64=eml(html=DECEPTIVE_HTML))
-    assert res["deceptive_link_text"] is True
-    assert res["verdict"] == "phishing" and res["forced_by"] == ["confirmed_link"]
-    # Flagged, but the link score is not confident: the verdict stands.
-    scores(text=0.05, url=0.30)
-    res = post(client, raw_email_b64=eml(html=DECEPTIVE_HTML))
-    assert res["deceptive_link_text"] is True and res["verdict"] == "safe"
-    honest = DECEPTIVE_HTML.replace("https://evil.example/x", "https://www.paypal.com/signin")
-    res = post(client, raw_email_b64=eml(html=honest))
-    assert res["deceptive_link_text"] is False
-
-
-def test_deceptive_text_on_reads_the_pairs_the_page_sends(client, scores, on):
-    on("DECEPTIVE_LINK_TEXT_RULE")
-    scores(text=0.05, url=0.95)
-    scan = {
-        "raw_text": WORDS,
-        "sender_email": "service@unknownco.example",
-        "client_context": {
-            "origin": "gmail",
-            "link_urls": ["https://evil.example/x"],
-            "link_texts": [{"text": "www.paypal.com", "url": "https://evil.example/x"}],
-        },
-    }
-    res = post(client, **scan)
-    assert res["deceptive_link_text"] is True and res["forced_by"] == ["confirmed_link"]
-    scan["client_context"]["link_texts"] = [{"text": "Open", "url": "https://evil.example/x"}]
-    assert post(client, **scan)["deceptive_link_text"] is False
+def test_for_a_proven_sender_a_link_that_shows_or_opens_its_own_domain_is_left_alone():
+    evil = "https://evil.example/x"
+    tracker = "https://clicks.unlisted-tracker.example/c/1"
+    pairs = [("www.shop.example", tracker), ("paypal.com", "https://shop.example/x")]
+    assert cr.deceptive_link_texts(pairs) == [tracker, "https://shop.example/x"]
+    assert cr.deceptive_link_texts(pairs, "shop.example") == []
+    assert cr.deceptive_link_texts([*pairs, ("paypal.com", evil)], "shop.example") == [evil]
 
 
 def test_the_pairs_of_the_page_are_untrusted():
@@ -525,8 +500,9 @@ def test_inline_qr_on_the_link_of_the_code_joins_the_links_of_the_email(client, 
 def test_inline_qr_on_the_link_is_checked_like_any_other(client, scores, on, monkeypatch):
     on("INLINE_QR_RULE")
     on("HIGH_ABUSE_TLD_RULE")
-    scores(text=0.05, url=0.95)
+    scores(text=0.05)  # the real link agent: a QR link is never a written one
     res = post(client, raw_email_b64=eml(inline=[padded(qr_png(QR_TARGET))]))
+    assert res["agents"]["url"]["phishing_probability"] < 0.85
     assert res["verdict"] == "phishing" and res["forced_by"] == ["high_abuse_tld"]
 
 
