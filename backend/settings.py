@@ -227,12 +227,10 @@ def _on(name: str) -> bool:
     return os.environ.get(name, "0") == "1"
 
 
-# A brand name in the From: DOMAIN ("paypal-secure.example",
-# "paypa1.example", "micr0soft-login.example") when the brand does not own
-# that domain, close misspellings included (sender_trust.brand_in_domain).
-# Counts like a brand in the display name. Risk: a real company whose
-# name holds a brand next to a bait word ("apple-service.example") or is
-# one letter from a long one ("paypay.example" next to "paypal").
+# First set of candidates. What each one does, its risk and what to
+# measure are in the table of docs/operations.md ("Detection
+# candidates"), the reference; one line here says where the rule lives.
+# A brand in the From: DOMAIN counts like one in the display name (sender_trust.brand_in_domain).
 IMPERSONATION_DOMAIN_RULE = _on("IMPERSONATION_DOMAIN_RULE")
 
 
@@ -240,35 +238,17 @@ def _domains(value: str) -> frozenset[str]:
     return frozenset(d.strip().lower().strip(".") for d in value.split(",") if d.strip())
 
 
-# Organisational domains the rule above never flags, separated by commas
-# ("paypal-partner.example,range.example"). WELL_KNOWN, the allowlist and
-# the brands' own domains are always left alone.
+# Organisational domains that rule never flags, separated by commas.
 IMPERSONATION_DOMAIN_ALLOW = _domains(os.environ.get("IMPERSONATION_DOMAIN_ALLOW", ""))
-# Brands of three letters or fewer (DHL, UPS, EDF...) also match in any
-# case when they are the first word of the display name ("Dhl Express").
-# Elsewhere in the name they still need capitals. Risk: a sender whose
-# name starts with the same letters as a word ("Ups and downs").
+# Brands of three letters or fewer in any case as the first word of the name (impersonated_brand).
 IMPERSONATION_SHORT_BRANDS = _on("IMPERSONATION_SHORT_BRANDS")
-# A local brand owns its name only under the country codes declared for
-# it (known_domains.BRAND_HOME_CCTLDS) instead of every home-market one:
-# "Chronopost <x@chronopost.de>" is then an impostor. Risk: a real
-# foreign branch missing from the table.
+# A local brand owns its name only under its own country codes (known_domains.BRAND_HOME_CCTLDS).
 BRAND_CCTLD_STRICT = _on("BRAND_CCTLD_STRICT")
-# A link through a URL shortener (known_domains.URL_SHORTENERS) adds 0.20
-# to the rule score of the links. It is never a strong link sign and does
-# not count towards the rule score an attachment needs. Risk: newsletters
-# and social posts use shorteners too.
+# A link through a URL shortener adds 0.20 to the rule score (structured_agents.url_heuristic).
 URL_SHORTENER_SIGNAL = _on("URL_SHORTENER_SIGNAL")
-# On the gmail_inbox_soft path, a link to a public file host
-# (known_domains.CLOUD_FILE_HOSTS) with phishing-like wording (text score
-# of CRYPTO_LINK_TEXT_MIN or more) forces the verdict, as the link rule
-# does on the signed paths. Risk: a real shared file with urgent wording.
+# In Gmail's inbox, a link to a public file host under phishing-like wording (fusion.py).
 INBOX_CLOUD_LINK_RULE = _on("INBOX_CLOUD_LINK_RULE")
-# A text longer than the model's window is also read as its first
-# TEXT_HEAD_TOKENS tokens followed by its last TEXT_TAIL_TOKENS, and the
-# higher score is kept: the call to action of a long email is often at
-# the end. Risk: a long legitimate email with a footer that reads like
-# phishing; one more model input per long email.
+# A long text is also read as its first and last tokens (text_model.py).
 TEXT_HEAD_TAIL = _on("TEXT_HEAD_TAIL")
 TEXT_HEAD_TOKENS, TEXT_TAIL_TOKENS = 192, 64
 
