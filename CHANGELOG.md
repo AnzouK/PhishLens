@@ -63,12 +63,24 @@ backend share one version number.
   those of before, field for field. `TEXT_HEAD_TAIL` leaves four tokens
   free between its two pieces instead of one. `TEXT_LANG_CALIBRATION`,
   off too, reads a temperature and a threshold per language from the
-  text model's metadata, for a future model that provides them.
+  text model's metadata, for a future model that provides them. A
+  second audit round corrected several of these rules before any was
+  switched on (the three link rules no longer wait for a link score
+  that a link behind a button never gets; small QR codes; encoded and
+  reordered attachment names; brand names that are ordinary words):
+  that table is the reference for what each one does now.
+- `URL_AGENT_V2` (off): a second URL agent that scores every link of an
+  email, those behind a button included, where the first only scores
+  links written in the text. It needs a model file that is not
+  published yet; without it the server says so and works as before.
+  See "The second URL agent" in `docs/operations.md`.
 - The extension sends two optional hints those rules can read:
-  the links shown as an address that is not their target
+  the links whose text shows an address that is not their target
   (`link_texts`), and in Gmail the extension of each attachment's name
-  (`attachment_exts`: `pdf`, never the name). The privacy policy lists
-  the second.
+  (`attachment_exts`: `pdf`, never the name, with a mark when the name
+  holds characters that reverse the reading order). The privacy policy
+  lists the second; it is dated December 10, 2026 and its seven
+  translations say the same.
 - `scripts/benchmark.py` warns when the server left links out of Safe
   Browsing during the run because of the budget per client; such a
   server should run with `GSB_CLIENT_HOURLY=0`. It also warns when Safe
@@ -79,6 +91,10 @@ backend share one version number.
   when a container needs it, with `OMP_NUM_THREADS`.
 
 ### Changed
+- Mail from the United Kingdom subsidiaries of GTBank and Zenith Bank
+  (`gtbankuk.com`, `zenith-bank.co.uk`) is no longer taken for an
+  impostor of the bank: the two domains are listed as theirs. The same
+  names on any other domain are still flagged.
 - An HTML email sent whole (`.eml`, Gmail's original) is parsed once
   for its text and its links instead of twice. The result is the same;
   a newsletter with 300 links is read in about 32 ms instead of 51.
@@ -139,6 +155,8 @@ backend share one version number.
   files with `scripts/convert_agents_to_skops.py`.
 
 ### Fixed
+- Outlook: a received email whose sender's name starts with "[Draft]"
+  was taken for a draft and never scanned.
 - Outlook: a received email that starts with "[Draft]" (or the same
   word in six other languages) was taken for a draft and skipped, and
   the message before it in the conversation was scanned in its place.

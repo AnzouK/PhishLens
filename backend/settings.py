@@ -55,14 +55,9 @@ HF_AGENTS_REVISION = os.environ.get("HF_AGENTS_REVISION") or None  # see HF_MODE
 # agents folder.
 _cache_dir = os.environ.get("AGENTS_CACHE_DIR", "").strip()
 AGENTS_CACHE_DIR = Path(_cache_dir) if _cache_dir else None
-# The second URL agent: a model retrained on recent addresses with the
-# features of url_features_v2.py, published as url_agent_v2.skops in the
-# agents repository (or read from URL_AGENT_V2_PATH). On, and with the
-# file there, it scores every link of an email, those hidden behind a
-# button included, in place of the first forest, which only reads links
-# written in the text. Without the file, or with one trained on other
-# features, the server says so and keeps the first model. Off until a
-# benchmark on real mail (docs/operations.md, "The second URL agent").
+# The second URL agent (url_agent_v2.skops, features of url_features_v2.py):
+# on, it scores every link, hidden ones included, in place of the first
+# forest. Off until measured; docs/operations.md, "The second URL agent".
 URL_AGENT_V2 = os.environ.get("URL_AGENT_V2", "0") == "1"
 # skops files are loaded with a type allowlist. Pickle (joblib) runs code
 # when loaded, so it is refused unless AGENTS_ALLOW_PICKLE=1 (only for an
@@ -279,29 +274,24 @@ TEXT_HEAD_TOKENS, TEXT_TAIL_TOKENS = 192, 64
 
 # Second set of candidates, from the external audit. What each one does,
 # its risk and what to measure are in the table of docs/operations.md
-# ("Detection candidates"); the lines here only say where the rule lives.
-# Default path: a confident link score with a link, or the sender, on a
-# top-level domain of known_domains.HIGH_ABUSE_TLDS (fusion.decide_email).
+# ("Detection candidates"), the reference; one line here says where the
+# rule lives.
+# A link on a top-level domain of HIGH_ABUSE_TLDS, none to the sender, a second sign (fusion.py).
 HIGH_ABUSE_TLD_RULE = _on("HIGH_ABUSE_TLD_RULE")
-# A brand in a LINK's domain is a strong link sign (candidate_rules.brand_in_links).
+# A brand in a LINK's domain decides by itself (candidate_rules.brand_in_links).
 BRAND_IN_LINK_RULE = _on("BRAND_IN_LINK_RULE")
-# A link shown as one address that opens another (candidate_rules.deceptive_link_texts).
+# So does a link shown as one address that opens another (candidate_rules.deceptive_link_texts).
 DECEPTIVE_LINK_TEXT_RULE = _on("DECEPTIVE_LINK_TEXT_RULE")
 # QR codes in the inline images of a .eml (candidate_rules.inline_qr_urls).
 INLINE_QR_RULE = _on("INLINE_QR_RULE")
-# Default and Gmail inbox paths: a link to a page anyone can publish
-# (known_domains.USER_PAGE_HOSTS) under wording that scores
-# USER_CONTENT_TEXT_MIN or more.
+# A link to a page anyone can publish, under wording of USER_CONTENT_TEXT_MIN (USER_PAGE_HOSTS).
 USER_CONTENT_LINK_RULE = _on("USER_CONTENT_LINK_RULE")
 USER_CONTENT_TEXT_MIN = 0.70
 # Attachment names that run or open a page (candidate_rules.risky_attachment_names).
 RISKY_ATTACHMENT_NAME_RULE = _on("RISKY_ATTACHMENT_NAME_RULE")
-# Unsubscribe and legal links no longer count as links to the sender
-# (link_alignment.link_profile).
+# Unsubscribe and legal links no longer count as links to the sender (link_alignment.py).
 ALIGNED_IGNORES_FOOTER_LINKS = _on("ALIGNED_IGNORES_FOOTER_LINKS")
-# Replies sent to a free mailbox by a sender that is not on one, under
-# wording of CRYPTO_LINK_TEXT_MIN or more: FREE_REPLY_TO_WEIGHT is added
-# to the sender score (candidate_rules.free_reply_to).
+# Replies to a free mailbox add FREE_REPLY_TO_WEIGHT (candidate_rules.free_reply_to).
 FREE_REPLY_TO_RULE = _on("FREE_REPLY_TO_RULE")
 FREE_REPLY_TO_WEIGHT = 0.45
 # The names of known_domains.EXTRA_BRANDS join BRANDS.
@@ -314,14 +304,9 @@ def _tokens(name: str, most: int) -> int:
     return min(int(value), most) if value.isdigit() else 0
 
 
-# Tokens the text model reads instead of the number in its own metadata
-# file (256 for the published model), at most 512. 0 keeps the model's
-# own number. An alternative to TEXT_HEAD_TAIL, to measure against it.
+# Tokens the text model reads instead of its own number, 512 at most; 0 keeps it (read_meta).
 TEXT_MAX_LENGTH = _tokens("TEXT_MAX_LENGTH", 512)
-# The temperature and the override threshold of the text model are read
-# per language from the "per_language" block of its metadata file, when
-# the model has one (text_model.language_values). No published model has
-# one yet: on, the setting then changes nothing.
+# Temperature and threshold per language from the model's metadata (text_model.language_values).
 TEXT_LANG_CALIBRATION = _on("TEXT_LANG_CALIBRATION")
 
 # A Safe Browsing match lifts the URL score to at least GSB_URL_FLOOR.
