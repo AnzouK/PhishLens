@@ -32,7 +32,7 @@ soupsieve>=4.1.4,<5.0
 slowapi>=0.1.10,<1.0
 
 # GET /metrics; the backend starts without it
-prometheus-fastapi-instrumentator>=8.1.0,<9.0
+prometheus-fastapi-instrumentator>=8.1.1,<9.0
 
 # Images, scanned PDFs and QR codes. The tesseract binary comes from the
 # OS package (see the Dockerfiles).
