@@ -39,7 +39,7 @@ prometheus-fastapi-instrumentator>=8.1.1,<9.0
 pillow>=13.0.0,<14.0
 pytesseract>=0.3.13,<1.0
 opencv-python-headless>=5.1.0.95,<6.0
-pypdfium2>=5.15.2,<6.0
+pypdfium2>=5.16.0,<6.0
 
 # RAR and 7z (optional). rarfile calls bsdtar to extract members.
 rarfile>=4.5,<5.0
